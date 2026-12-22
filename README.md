@@ -35,22 +35,23 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-Use Marketplace installation as the default path whenever the app is available there. This gives users the easiest install path and makes future upgrades simpler.
+**Latest version: 1.0.2**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.2/Chargeback_Hub-1.0.2.tgz
 
-### Install From Marketplace or URL
-1. Go to Apps in your Cribl environment.
-2. Choose the Marketplace or import from URL option.
-3. If the app is available in the Cribl Marketplace, install it directly from there.
-4. If the app is distributed as a Marketplace-hosted URL, use the URL to import it.
-5. Review the app details and complete installation.
+### Install from the link
+1. In Cribl, go to Apps and choose the import from URL option.
+2. Paste the install link above.
+3. Review the app details and complete installation.
+4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
-### If The App Is Not Yet In The Cribl Marketplace
-1. Go to the app's GitHub repository.
-2. Open the Releases section.
-3. Download the `.tgz` app package for the version you want.
-4. In Cribl, go to Apps and choose import from file.
-5. Upload the downloaded `.tgz` file.
-6. Review the app details and complete installation.
+### Install from a downloaded file
+1. Download the `.tgz` from the install link above (or from the [Releases page](https://github.com/bitterpeace89/Chargeback-Hub/releases)).
+2. In Cribl, go to Apps and choose import from file.
+3. Upload the downloaded `.tgz` file.
+4. Review the app details, complete installation, and share the app as in step 4 above.
+
+### Upgrading
+Import the newer `.tgz` the same way. Each release on the Releases page lists its own install link.
 
 ## Configuration
 
