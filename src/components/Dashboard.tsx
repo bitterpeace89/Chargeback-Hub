@@ -14,6 +14,7 @@ import { BillingSetup } from './BillingSetup';
 import { GoatIllustration } from './GoatIllustration';
 import { getTimeRangeMs, type TimeRangeKey } from './TimeRangeSelector';
 import { useIssues } from '../lib/diagnostics';
+import { MetricsDiagnostics } from './MetricsDiagnostics';
 
 const tabItems = [
   { key: 'summary', name: 'Summary' },
@@ -203,6 +204,15 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
           <BillingSetup costCenters={costCenters.data || []} loading={costCenters.loading} />
         )}
       </div>
+
+      {!demoMode && (
+        <MetricsDiagnostics
+          workerGroups={workerGroups.data || []}
+          edgeFleets={edgeFleets.data || []}
+          startTime={summaryStart}
+          endTime={summaryEnd}
+        />
+      )}
     </div>
   );
 }

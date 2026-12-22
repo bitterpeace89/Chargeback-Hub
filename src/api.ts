@@ -370,6 +370,35 @@ async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, en
   }
 }
 
+/** Raw metrics-API responses for troubleshooting inaccurate or empty totals. Contains only metric values and group names. */
+export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edgeFleets: ConfigGroup[], earliest: number, latest: number): Promise<string> {
+  const run = async (label: string, body: object) => {
+    try {
+      const result = await apiFetch<{ results?: unknown[] }>('/system/metrics/query', { method: 'POST', body: JSON.stringify(body) });
+      const rows = result?.results ?? [];
+      return { label, request: body, rowCount: rows.length, rows: rows.slice(0, 25) };
+    } catch (err) {
+      return { label, request: body, error: errorMessage(err) };
+    }
+  };
+  const aggs = (splitBys?: string[]) => ({ aggregations: METRIC_AGGREGATIONS, cumulative: true, ...(splitBys ? { splitBys } : {}) });
+  const queries = [
+    await run('all data, split by group', { aggs: aggs(['group']), earliest, latest }),
+    await run('all data, no split', { aggs: aggs(), earliest, latest }),
+    await run('all data, split by input', { aggs: aggs(['input']), earliest, latest }),
+    await run('all data, split by output', { aggs: aggs(['output']), earliest, latest }),
+  ];
+  for (const g of [workerGroups[0], edgeFleets[0]]) {
+    if (g) queries.push(await run(`filtered to ${g.id}`, { where: `group=="${g.id}"`, aggs: aggs(['group']), earliest, latest }));
+  }
+  return JSON.stringify({
+    window: { earliest: new Date(earliest).toISOString(), latest: new Date(latest).toISOString() },
+    workerGroups: workerGroups.map(g => g.id),
+    edgeFleets: edgeFleets.map(g => g.id),
+    queries,
+  }, null, 2);
+}
+
 export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {
   if (isDemoMode()) return demoGroupMetrics(groupId, startTime, endTime);
   const now = endTime || Date.now();
