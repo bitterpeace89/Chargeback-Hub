@@ -1,3 +1,13 @@
+import type { SearchJob } from './types';
+
+/** CPU-seconds Cribl reports for a search job (billable if present), else its wall-clock duration; undefined if neither is known yet. */
+export function jobCpuSeconds(job: SearchJob): number | undefined {
+  const cpu = job.cpuMetrics?.billableCPUSeconds ?? job.cpuMetrics?.totalCPUSeconds;
+  if (cpu !== undefined) return cpu;
+  if (job.timeStarted && job.timeCompleted) return (job.timeCompleted - job.timeStarted) / 1000;
+  return undefined;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
   const k = 1024;

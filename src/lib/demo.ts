@@ -144,6 +144,7 @@ export function demoSearchJobs(start?: number, end?: number): SearchJob[] {
     const user = SEARCH_USERS[Math.floor(rand() * SEARCH_USERS.length)];
     const created = from + Math.floor(rand() * (now - from));
     const started = created + 200;
+    const cpu = Math.round(20 + rand() * 600);
     return {
       id: `demo-job-${i}`,
       user: user.id,
@@ -153,6 +154,8 @@ export function demoSearchJobs(start?: number, end?: number): SearchJob[] {
       timeStarted: started,
       timeCompleted: started + Math.round(2000 + rand() * 90000),
       status: 'completed',
+      cpuMetrics: { totalCPUSeconds: cpu, billableCPUSeconds: cpu, totalExecCPUSeconds: Math.round(cpu * 0.9) },
+      totalBytesScanned: Math.round(cpu * 180 * 1024 * 1024),
     };
   });
 }

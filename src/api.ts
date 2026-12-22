@@ -223,16 +223,26 @@ export async function fetchSearchUsageGroups(): Promise<SearchUsageGroup[]> {
  *  timeStarted/timeCompleted (wall-clock job duration) and the owning user. */
 export async function fetchSearchJobs(startTime?: number, endTime?: number, limit = 500): Promise<SearchJob[]> {
   if (isDemoMode()) return demoSearchJobs(startTime, endTime);
-  try {
+  const hasMetrics = (j: SearchJob) => j.cpuMetrics !== undefined || j.totalBytesScanned !== undefined;
+  const load = async (pageSize: number, short: boolean) => {
     const params = new URLSearchParams({
-      output: 'short',
-      limit: String(limit),
+      ...(short ? { output: 'short' } : {}),
+      limit: String(pageSize),
+      offset: '0',
       ...(startTime ? { earliest: String(startTime) } : {}),
       ...(endTime ? { latest: String(endTime) } : {}),
     });
     const result = await apiFetch<{ items: SearchJob[]; count?: number }>(`/m/${SEARCH_GROUP_ID}/search/jobs?${params}`);
-    setIssue('search-jobs', null);
-    return result.items || [];
+    return result?.items || [];
+  };
+  try {
+    let items = await load(limit, true);
+    // `output=short` may omit per-job CPU/bytes-scanned metrics; if so, ask for full job records.
+    if (items.length > 0 && !items.some(hasMetrics)) items = await load(Math.min(limit, 200), false);
+    setIssue('search-jobs', items.length > 0 && !items.some(hasMetrics)
+      ? 'Search jobs were returned without CPU or bytes-scanned metrics, so search time falls back to each job\'s wall-clock duration.'
+      : null);
+    return items;
   } catch (err) {
     console.error('Failed to fetch search jobs:', err);
     setIssue('search-jobs', `Search jobs (GET /m/default_search/search/jobs) failed: ${errorMessage(err)}`);
@@ -299,6 +309,66 @@ export interface GroupMetrics {
   columns?: string[];
 }
 
+type MetricRow = { group?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
+
+const METRIC_AGGREGATIONS = [
+  'sum("total.in_bytes").as("total.in_bytes")',
+  'sum("total.out_bytes").as("total.out_bytes")',
+  'sum("total.in_events").as("total.in_events")',
+  'sum("total.out_events").as("total.out_events")',
+];
+
+function toGroupMetrics(groupId: string, rows: MetricRow[]): GroupMetrics {
+  return rows.reduce<GroupMetrics>((acc, item) => ({
+    ...acc,
+    inBytes: acc.inBytes + (item['total.in_bytes'] || 0),
+    outBytes: acc.outBytes + (item['total.out_bytes'] || 0),
+    inEvents: acc.inEvents + (item['total.in_events'] || 0),
+    outEvents: acc.outEvents + (item['total.out_events'] || 0),
+  }), { group: groupId, inBytes: 0, outBytes: 0, inEvents: 0, outEvents: 0, rowCount: rows.length, columns: rows[0] ? Object.keys(rows[0]) : [] });
+}
+
+async function queryMetricRows(earliest: number, latest: number): Promise<MetricRow[]> {
+  const result = await apiFetch<{ results?: MetricRow[] }>('/system/metrics/query', {
+    method: 'POST',
+    body: JSON.stringify({ aggs: { aggregations: METRIC_AGGREGATIONS, cumulative: true, splitBys: ['group'] }, earliest, latest }),
+  });
+  return result?.results || [];
+}
+
+/** The per-group filtered query returned nothing. Retry unfiltered (split by group) and match rows to groups by id or name; otherwise explain what the metrics store holds. */
+async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<{ metrics?: GroupMetrics[]; message: string }> {
+  const now = endTime || Date.now();
+  const start = startTime || (now - 24 * 60 * 60 * 1000);
+  const groupValues = (rows: MetricRow[]) => [...new Set(rows.map(r => r.group).filter(Boolean))].slice(0, 12).join(', ');
+  try {
+    const rows = await queryMetricRows(start, now);
+    if (rows.length > 0) {
+      const byKey = new Map<string, MetricRow[]>();
+      for (const r of rows) {
+        const key = (r.group ?? '').toLowerCase();
+        byKey.set(key, [...(byKey.get(key) ?? []), r]);
+      }
+      let matched = 0;
+      const metrics = groups.map(g => {
+        const found = byKey.get(g.id.toLowerCase()) ?? byKey.get((g.name || '').toLowerCase()) ?? [];
+        if (found.length > 0) matched++;
+        return toGroupMetrics(g.id, found);
+      });
+      if (matched > 0) return { metrics, message: '' };
+      return { message: `The metrics store has data for group value(s) [${groupValues(rows) || 'none named'}] (columns: ${Object.keys(rows[0]).join(', ')}) but none match this app's group IDs [${groups.map(g => g.id).join(', ')}].` };
+    }
+    const wide = await queryMetricRows(now - 30 * 24 * 60 * 60 * 1000, now);
+    return {
+      message: wide.length > 0
+        ? `No metrics for the selected time range, but the last 30 days have data for group(s) [${groupValues(wide)}]. Try a longer time range.`
+        : 'The metrics store returned no rows for these groups, filtered or unfiltered, even over the last 30 days. Metrics may not be collected or this app may not have access to them.',
+    };
+  } catch (err) {
+    return { message: `The fallback metrics query failed: ${errorMessage(err)}` };
+  }
+}
+
 export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {
   if (isDemoMode()) return demoGroupMetrics(groupId, startTime, endTime);
   const now = endTime || Date.now();
@@ -324,15 +394,7 @@ export async function fetchGroupMetrics(groupId: string, startTime?: number, end
   });
   // The API can return multiple rows for the same group (observed even with cumulative:true) —
   // sum them, matching the proven-correct pattern in fetchSourceMetrics/SourcesView below.
-  const rows = result?.results || [];
-  return rows.reduce<GroupMetrics>((acc, item) => ({
-    ...acc,
-    group: item.group || groupId,
-    inBytes: acc.inBytes + (item['total.in_bytes'] || 0),
-    outBytes: acc.outBytes + (item['total.out_bytes'] || 0),
-    inEvents: acc.inEvents + (item['total.in_events'] || 0),
-    outEvents: acc.outEvents + (item['total.out_events'] || 0),
-  }), { group: groupId, inBytes: 0, outBytes: 0, inEvents: 0, outEvents: 0, rowCount: rows.length, columns: rows[0] ? Object.keys(rows[0]) : [] });
+  return toGroupMetrics(groupId, result?.results || []);
 }
 
 export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[]> {
@@ -353,6 +415,15 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   if (failures.length === 0) {
     const anyTraffic = metrics.some(m => m.inBytes || m.outBytes || m.inEvents || m.outEvents);
     const totalRows = metrics.reduce((sum, m) => sum + (m.rowCount ?? 0), 0);
+    if (groups.length > 0 && totalRows === 0) {
+      const recovered = await recoverGroupMetrics(groups, startTime, endTime);
+      if (recovered.metrics) {
+        setIssue(issueKey, null);
+        return recovered.metrics;
+      }
+      setIssue(issueKey, `The per-group metrics query returned 0 rows for the ${groups.length} group(s) in the selected range. ${recovered.message}`);
+      return metrics;
+    }
     const columns = metrics.find(m => m.columns?.length)?.columns?.join(', ');
     setIssue(issueKey, groups.length > 0 && !anyTraffic
       ? `The metrics query succeeded but reported no events or bytes for any of the ${groups.length} group(s) in the selected time range (the API returned ${totalRows} row(s)${columns ? `; columns: ${columns}` : ''}). If traffic is expected, send this message to the app developer.`

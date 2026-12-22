@@ -94,6 +94,9 @@ export interface SearchJob {
   timeStarted?: number;
   timeCompleted?: number;
   status?: string;
+  /** Real per-job CPU time reported by Cribl Search once the job finalizes. */
+  cpuMetrics?: { totalCPUSeconds?: number; billableCPUSeconds?: number; totalExecCPUSeconds?: number };
+  totalBytesScanned?: number;
 }
 
 /** A Search Dataset, from GET /search/datasets. `id` doubles as the display name in Cribl's model. */

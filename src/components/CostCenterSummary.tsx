@@ -3,7 +3,7 @@ import { Text, Card, Table, EmptyState, defineColumns } from '@capra/core';
 import type { SortDescriptor } from 'react-aria-components';
 import type { ConfigGroup, CostCenter, SearchJob, SearchUsageGroup } from '../types';
 import type { GroupMetrics } from '../api';
-import { formatBytes, formatNumber, bytesToCredits, cpuSecondsToCredits, formatCredits } from '../utils';
+import { formatBytes, formatNumber, bytesToCredits, cpuSecondsToCredits, formatCredits, jobCpuSeconds } from '../utils';
 import { exportCSV, exportPDF } from '../export';
 import { ExportButtons } from './ExportButtons';
 import { TimeRangeSelector, type TimeRangeKey } from './TimeRangeSelector';
@@ -154,7 +154,7 @@ const searchColumns = defineColumns<SearchUsageRow>([
   },
   {
     id: 'searchSeconds',
-    label: 'Search Time',
+    label: 'CPU Time',
     allowsSorting: true,
     render: (value) => <Text variant="code">{formatNumber(value as number)}s</Text>,
   },
@@ -199,7 +199,7 @@ export function CostCenterSummary({
 
   const metricsByGroup = useMemo(() => new Map(groupMetrics.map(m => [m.group, m])), [groupMetrics]);
 
-  /** Each completed job's real wall-clock duration, attributed to every Search Usage Group its user belongs to. */
+  /** Each job's real CPU time (wall-clock duration if CPU isn't reported), attributed to every Search Usage Group its user belongs to. */
   const searchByGroup = useMemo(() => {
     const userToGroups = new Map<string, string[]>();
     for (const g of searchUsageGroups) {
@@ -211,8 +211,8 @@ export function CostCenterSummary({
     }
     const map = new Map<string, { queryCount: number; searchSeconds: number }>();
     for (const job of searchJobs) {
-      if (!job.timeStarted || !job.timeCompleted) continue;
-      const seconds = (job.timeCompleted - job.timeStarted) / 1000;
+      const seconds = jobCpuSeconds(job);
+      if (seconds === undefined) continue;
       for (const gid of userToGroups.get(job.user) ?? []) {
         const entry = map.get(gid) ?? { queryCount: 0, searchSeconds: 0 };
         entry.queryCount += 1;
@@ -395,7 +395,7 @@ export function CostCenterSummary({
     { key: 'name', label: 'Cost Center' },
     { key: 'searchGroupCount', label: 'Search Groups' },
     { key: 'queryCount', label: 'Queries', format: (v: unknown) => formatNumber(v as number) },
-    { key: 'searchSeconds', label: 'Search Time (s)', format: (v: unknown) => formatNumber(v as number) },
+    { key: 'searchSeconds', label: 'CPU Time (s)', format: (v: unknown) => formatNumber(v as number) },
     { key: 'estCredits', label: 'Est. Credits', format: (v: unknown) => formatCredits(v as number) },
   ];
 
@@ -494,8 +494,9 @@ export function CostCenterSummary({
         </Card.Header>
         <Card.Content>
           <Text variant="body-sm-normal" color="tertiary">
-            Queries and Search Time come from real search job history (job wall-clock duration, not CPU-seconds). Est.
-            Credits is a rough estimate (1 CPU-hour ≈ 1 credit) applied to that duration — not an official billing figure.
+            Queries and CPU Time come from real search job history (CPU time as reported by Cribl Search; wall-clock
+            duration only if CPU time isn't reported). Est. Credits is a rough estimate (1 CPU-hour ≈ 1 credit) — not an
+            official billing figure.
           </Text>
           {searchRows.length === 0 ? (
             <EmptyState title="No search usage" description="Assign Search Usage Groups to cost centers on the Cost Centers tab to see search activity here." />

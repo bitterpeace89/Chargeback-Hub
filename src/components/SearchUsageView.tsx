@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Text, Tag, Card, Table, TabNav, EmptyState, TextField, defineColumns } from '@capra/core';
 import type { SortDescriptor } from 'react-aria-components';
 import type { DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, CostCenter } from '../types';
-import { formatNumber, cpuSecondsToCredits, formatCredits } from '../utils';
+import { formatNumber, formatBytes, cpuSecondsToCredits, formatCredits, jobCpuSeconds } from '../utils';
 import { exportCSV, exportPDF } from '../export';
 import { ExportButtons } from './ExportButtons';
 import { TimeRangeSelector, type TimeRangeKey } from './TimeRangeSelector';
@@ -37,6 +37,7 @@ interface UserRow {
   costCenterName?: string;
   queryCount: number;
   searchSeconds: number;
+  bytesScanned: number;
   estCredits: number;
 }
 
@@ -95,9 +96,15 @@ const userColumns = defineColumns<UserRow>([
   },
   {
     id: 'searchSeconds',
-    label: 'Search Time',
+    label: 'CPU Time',
     allowsSorting: true,
     render: (value) => <Text variant="code">{formatNumber(value as number)}s</Text>,
+  },
+  {
+    id: 'bytesScanned',
+    label: 'Data Scanned',
+    allowsSorting: true,
+    render: (value) => <Text variant="code">{formatBytes(value as number)}</Text>,
   },
   {
     id: 'estCredits',
@@ -134,7 +141,7 @@ const datasetColumns = defineColumns<DatasetRow>([
   },
 ]);
 
-const userVisibleColumns = ['email', 'usageGroups', 'costCenterName', 'queryCount', 'searchSeconds', 'estCredits'];
+const userVisibleColumns = ['email', 'usageGroups', 'costCenterName', 'queryCount', 'searchSeconds', 'bytesScanned', 'estCredits'];
 const datasetVisibleColumns = ['id', 'queryCount', 'topUser', 'lastQueryTime'];
 
 const subTabs = [
@@ -187,16 +194,17 @@ export function SearchUsageView({
 
   const users = useMemo((): UserRow[] => {
     // Real per-user activity from search job history, joined against Search Usage Group membership.
-    const byUser = new Map<string, { email: string; groupIds: Set<string>; queryCount: number; searchSeconds: number }>();
+    const byUser = new Map<string, { email: string; groupIds: Set<string>; queryCount: number; searchSeconds: number; bytesScanned: number }>();
     const emailById = new Map<string, string>();
     for (const group of usageGroups) {
       for (const u of Object.values(group.users || {})) emailById.set(u.id, u.email);
     }
     for (const job of searchJobs) {
       const email = emailById.get(job.user) ?? job.displayUsername ?? job.user;
-      const entry = byUser.get(job.user) ?? { email, groupIds: new Set<string>(), queryCount: 0, searchSeconds: 0 };
+      const entry = byUser.get(job.user) ?? { email, groupIds: new Set<string>(), queryCount: 0, searchSeconds: 0, bytesScanned: 0 };
       entry.queryCount += 1;
-      if (job.timeStarted && job.timeCompleted) entry.searchSeconds += (job.timeCompleted - job.timeStarted) / 1000;
+      entry.searchSeconds += jobCpuSeconds(job) ?? 0;
+      entry.bytesScanned += job.totalBytesScanned ?? 0;
       byUser.set(job.user, entry);
     }
     for (const group of usageGroups) {
@@ -215,6 +223,7 @@ export function SearchUsageView({
         costCenterName: cc?.name,
         queryCount: entry.queryCount,
         searchSeconds: Math.round(entry.searchSeconds),
+        bytesScanned: entry.bytesScanned,
         estCredits: cpuSecondsToCredits(entry.searchSeconds),
       };
     });
@@ -274,7 +283,7 @@ export function SearchUsageView({
     { key: 'usageGroups', label: 'Usage Groups' },
     { key: 'costCenterName', label: 'Cost Center' },
     { key: 'queryCount', label: 'Queries', format: (v: unknown) => formatNumber(v as number) },
-    { key: 'searchSeconds', label: 'Search Time (s)', format: (v: unknown) => formatNumber(v as number) },
+    { key: 'searchSeconds', label: 'CPU Time (s)', format: (v: unknown) => formatNumber(v as number) },
     { key: 'estCredits', label: 'Est. Credits', format: (v: unknown) => formatCredits(v as number) },
   ];
 
@@ -365,7 +374,7 @@ export function SearchUsageView({
           </Card.Header>
           <Card.Content>
             <Text variant="body-sm-normal" color="tertiary">
-              Queries and Search Time are real, from search job history (job wall-clock duration, not CPU-seconds).
+              Queries, CPU Time and Data Scanned come from real search job history (CPU time as reported by Cribl Search; a job's wall-clock duration is used only if CPU time isn't reported).
               Est. Credits is a rough estimate (1 CPU-hour ≈ 1 credit) — not an official billing figure.
             </Text>
             {users.length === 0 ? (

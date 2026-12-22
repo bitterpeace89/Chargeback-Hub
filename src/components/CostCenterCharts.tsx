@@ -368,12 +368,12 @@ export function CostCenterCharts({ costCenters, allGroups, groupMetrics, searchU
                     color: textColor,
                     fontSize: 12,
                   }}
-                  formatter={(value) => [`${formatNumber(value as number)}s`, 'Search Time']}
+                  formatter={(value) => [`${formatNumber(value as number)}s`, 'CPU Time']}
                   labelStyle={{ color: secondaryText }}
                 />
                 <Bar
                   dataKey="searchSeconds"
-                  name="Search Time"
+                  name="CPU Time"
                   fill={palette[5]}
                   radius={[0, 4, 4, 0]}
                 />
