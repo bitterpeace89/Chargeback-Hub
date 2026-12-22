@@ -35,23 +35,28 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-**Latest version: 1.0.2**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.2/Chargeback_Hub-1.0.2.tgz
+**Latest version: 1.0.3**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.3/Chargeback_Hub-1.0.3.tgz
+Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
+
+### Install from Git (recommended — upgrades don't need a new link)
+1. In Cribl, go to Apps and choose the import from Git option.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.3`.
+3. Review the app details and complete installation.
+4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
 ### Install from the link
 1. In Cribl, go to Apps and choose the import from URL option.
 2. Paste the install link above.
-3. Review the app details and complete installation.
-4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
+3. Review the app details, complete installation, and share the app as in step 4 above.
 
 ### Install from a downloaded file
 1. Download the `.tgz` from the install link above (or from the [Releases page](https://github.com/bitterpeace89/Chargeback-Hub/releases)).
 2. In Cribl, go to Apps and choose import from file.
-3. Upload the downloaded `.tgz` file.
-4. Review the app details, complete installation, and share the app as in step 4 above.
+3. Upload the downloaded `.tgz` file, review the app details, complete installation, and share the app as above.
 
 ### Upgrading
-Import the newer `.tgz` the same way. Each release on the Releases page lists its own install link.
+An app installed from Git remembers its repository: use the app's upgrade action in Cribl and it pulls the newer version from the same repository. Apps installed from a link or file are upgraded by importing the newer `.tgz`. Each release on the Releases page lists its own install link.
 
 ## Configuration
 
@@ -185,6 +190,8 @@ config/
 ## Versioning And Releases
 
 `npm run package` increments the patch version by default (`--minor`/`--major`/`--version X.Y.Z` to choose otherwise). Each packaged `.tgz` under `build/` is a reproducible install artifact.
+
+To keep Git installs working, after packaging run `scripts/sync-install-layout.sh build/Chargeback_Hub-X.Y.Z.tgz` and commit the refreshed `default/` and `static/` folders at the repo root with the release.
 
 ## License
 
