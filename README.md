@@ -35,13 +35,13 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-**Latest version: 1.0.17**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.17/Chargeback_Hub-1.0.17.tgz
+**Latest version: 1.0.18**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.18/Chargeback_Hub-1.0.18.tgz
 Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
 
 ### Install from Git (recommended — upgrades don't need a new link)
 1. In Cribl, go to Apps and choose the import from Git option.
-2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.17`.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.18`.
 3. Review the app details and complete installation.
 4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
@@ -133,7 +133,7 @@ This app is intended for internal use. Contact: Adam Perry.
 * Saved history covers Worker Group and Edge Fleet totals only; per-source and Search user figures still come from live data. Saved history uses whole UTC days, so a range edge that falls mid-day can omit that partial day.
 * The Search Usage "By Dataset" view and the Summary tab's byte/event figures are illustrative pending real usage-metrics wiring (`/system/metrics/query`) — see code comments for the exact gaps.
 * Credit billing requires a Cribl.Cloud organization with billing enabled; free-tier organizations report zero credits.
-* Edge node counts are not yet broken out per cost center. The Edge Fleets "Nodes" column uses the nodes API when it returns data; otherwise it counts the distinct nodes that reported metrics in the last 24 hours, so offline nodes are not included.
+* Edge node counts are not yet broken out per cost center. The Edge Fleets "Nodes" column comes from the nodes API or the fleet record's `workerCount`; if neither is available it shows "—". Use Setup > Troubleshooting diagnostics to see what your environment reports.
 
 ## Troubleshooting
 

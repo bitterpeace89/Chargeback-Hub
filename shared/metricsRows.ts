@@ -76,14 +76,3 @@ export function withoutChildInputs<T extends { input: string }>(rows: T[]): T[] 
     return !(parts.length >= 3 && ids.has(parts.slice(0, 2).join(':')));
   });
 }
-
-/** Distinct nodes per group (keys are lower-cased group ids) from rows split by `__worker_group` + `__worker_node`. */
-export function countNodesByGroup(rows: Row[]): Record<string, number> {
-  const seen = new Map<string, Set<string>>();
-  for (const r of rows) {
-    if (typeof r.__worker_group !== 'string' || typeof r.__worker_node !== 'string') continue;
-    const key = r.__worker_group.toLowerCase();
-    seen.set(key, (seen.get(key) ?? new Set()).add(r.__worker_node));
-  }
-  return Object.fromEntries([...seen].map(([group, nodes]) => [group, nodes.size]));
-}

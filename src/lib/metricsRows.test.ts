@@ -78,17 +78,3 @@ describe('source matching helpers', () => {
     expect(withoutChildInputs(rows).map((r) => r.input)).toEqual(['syslog:in_syslog_tls', 'syslog:other:udp']);
   });
 });
-
-describe('countNodesByGroup', () => {
-  it('counts distinct nodes per group, case-insensitively, ignoring unlabeled rows', async () => {
-    const { countNodesByGroup } = await import('./metricsRows');
-    const rows = [
-      { __worker_group: 'Mactastic', __worker_node: 'a' },
-      { __worker_group: 'Mactastic', __worker_node: 'a' },
-      { __worker_group: 'mactastic', __worker_node: 'b' },
-      { __worker_group: 'other', __worker_node: 'c' },
-      { __worker_group: 'other' },
-    ];
-    expect(countNodesByGroup(rows)).toEqual({ mactastic: 2, other: 1 });
-  });
-});

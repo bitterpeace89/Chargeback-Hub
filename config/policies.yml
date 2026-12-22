@@ -77,3 +77,5 @@ policies:
     actions: ['GET']
   - object: '/insights/metrics/query'
     actions: ['POST']
+  - object: '/products/edge/summary/workers'
+    actions: ['GET']
