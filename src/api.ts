@@ -586,30 +586,29 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   await probeGet('insights retention (days)', '/system-insights/ttl');
   await probeGet('insights collection settings', '/system/settings/insights');
   await probeGet('insights metric names', '/system-insights/metrics');
-  const insightsBody = (metric: string, days: number) => ({
-    metricExpressions: [`sum("${metric}").as("v")`],
-    dimensionFilters: [{ name: 'namespace', operator: 'eq', value: 'data_insights' }],
-    dimensionSplits: ['__worker_group'],
-    startTime: latest - days * DAY_MS,
-    endTime: latest,
-    bucketSize: DAY_MS,
-  });
-  for (const [metric, days] of [['cribl.in_bytes_total', 7], ['cribl.in_bytes_total', 90]] as const) {
-    const request = insightsBody(metric, days);
+  await probeGet('insights health', '/system-insights/healthcheck');
+  type InsightsSeries = { timeSeries?: Array<{ name?: string; dimensions?: Record<string, string>; points?: Array<{ startTime?: number; value?: number }> }> };
+  const insightsProbe = async (label: string, request: Record<string, unknown>) => {
     try {
-      const r = await apiFetch<{ timeSeries?: Array<{ name?: string; dimensions?: Record<string, string>; points?: Array<{ startTime?: number; value?: number }> }> }>('/insights/metrics/query', { method: 'POST', body: JSON.stringify(request) });
+      const r = await apiFetch<InsightsSeries>('/insights/metrics/query', { method: 'POST', body: JSON.stringify(request) });
       const series = r?.timeSeries ?? [];
       queries.push({
-        label: `insights: ${metric}, last ${days} days, daily buckets split by __worker_group`, path: '/insights/metrics/query', request, rowCount: series.length,
+        label, path: '/insights/metrics/query', request, rowCount: series.length,
         rows: series.slice(0, 15).map(t => {
           const nonEmpty = (t.points ?? []).filter(pt => pt.value);
-          return { dimensions: t.dimensions, points: t.points?.length ?? 0, firstNonEmptyDay: nonEmpty[0]?.startTime ? new Date(nonEmpty[0].startTime).toISOString().slice(0, 10) : null, total: nonEmpty.reduce((sum, pt) => sum + (pt.value ?? 0), 0) };
+          return { name: t.name, dimensions: t.dimensions, points: t.points?.length ?? 0, firstNonEmptyDay: nonEmpty[0]?.startTime ? new Date(nonEmpty[0].startTime).toISOString().slice(0, 10) : null, total: nonEmpty.reduce((sum, pt) => sum + (pt.value ?? 0), 0) };
         }),
       });
     } catch (err) {
-      queries.push({ label: `insights: ${metric}, last ${days} days`, path: '/insights/metrics/query', request, error: errorMessage(err) });
+      queries.push({ label, path: '/insights/metrics/query', request, error: errorMessage(err) });
     }
-  }
+  };
+  const ns = { name: 'namespace', operator: 'eq', value: 'data_insights' };
+  const span = { startTime: latest - 7 * DAY_MS, endTime: latest };
+  await insightsProbe('insights A: cribl.in_bytes_total, 7 days, no filters, no split, daily buckets', { metricExpressions: ['sum("cribl.in_bytes_total").as("v")'], ...span, bucketSize: DAY_MS });
+  await insightsProbe('insights B: cribl.in_bytes_total, 7 days, namespace filter, automatic bucket, split by __worker_group', { metricExpressions: ['sum("cribl.in_bytes_total").as("v")'], dimensionFilters: [ns], dimensionSplits: ['__worker_group'], ...span });
+  await insightsProbe(`insights C: spec example, cribl.events_in_total filtered to group "${w?.id ?? 'default'}"`, { metricExpressions: ['sum("cribl.events_in_total").as("v")'], dimensionFilters: [ns, { name: 'group', operator: 'eq', value: w?.id ?? 'default' }], ...span, bucketSize: DAY_MS });
+  await insightsProbe('insights D: cribl.events_in_total, 7 days, no filters, split by __worker_group', { metricExpressions: ['sum("cribl.events_in_total").as("v")'], dimensionSplits: ['__worker_group'], ...span, bucketSize: DAY_MS });
   try {
     const r = await apiFetch<{ items?: Array<Record<string, unknown>> }>('/products/edge/groups');
     queries.push({
@@ -646,6 +645,49 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
     edgeFleets: edgeFleets.map(g => g.id),
     queries,
   }, null, 2);
+}
+
+/** Short, safe preview of a search result event: field names plus values cut to 80 characters. */
+function previewEvent(event: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(event).slice(0, 25).map(([k, v]) => [k, typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v]));
+}
+
+/**
+ * Runs one small read-only Cribl Search job and returns its status plus a few events. Used to find out whether the
+ * Search/Lake metrics datasets hold longer history than the live metrics store.
+ */
+async function runSearchProbe(label: string, query: string, earliest: string) {
+  try {
+    const created = await apiFetch<{ items?: Array<{ id?: string }> }>(`/m/${SEARCH_GROUP_ID}/search/jobs`, {
+      method: 'POST',
+      body: JSON.stringify({ query, earliest, latest: 'now', isPrivate: true }),
+    });
+    const id = created?.items?.[0]?.id;
+    if (!id) return { label, query, earliest, error: 'no job id returned' };
+    const deadline = Date.now() + 40_000;
+    for (;;) {
+      const res = await fetch(`${API_URL()}/m/${SEARCH_GROUP_ID}/search/jobs/${encodeURIComponent(id)}/results?limit=5&offset=0`);
+      if (!res.ok) return { label, query, earliest, error: `results HTTP ${res.status}: ${(await res.text()).slice(0, 200)}` };
+      const lines = (await res.text()).split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as Record<string, unknown>);
+      const header = lines[0] as { isFinished?: boolean; totalEventCount?: number; job?: { status?: string } } | undefined;
+      if (header?.isFinished || Date.now() > deadline) {
+        return { label, query, earliest, status: header?.job?.status, finished: !!header?.isFinished, totalEventCount: header?.totalEventCount, events: lines.slice(1).map(previewEvent) };
+      }
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  } catch (err) {
+    return { label, query, earliest, error: errorMessage(err) };
+  }
+}
+
+/** For each metrics dataset: a 3-event sample (fields) and the oldest/newest event time and count over 90 days. */
+export async function collectSearchHistoryProbe(): Promise<string> {
+  const results = [];
+  for (const dataset of ['cribl_metrics', 'cribl_edge_metrics', 'metrics']) {
+    results.push(await runSearchProbe(`${dataset}: sample events (last 30 days)`, `dataset="${dataset}" | limit 3`, '-30d'));
+    results.push(await runSearchProbe(`${dataset}: oldest/newest event and count (last 90 days)`, `dataset="${dataset}" | summarize n=count(), first=min(_time), last=max(_time)`, '-90d'));
+  }
+  return JSON.stringify({ note: 'Event times are seconds since epoch. Values are cut to 80 characters.', results }, null, 2);
 }
 
 export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {

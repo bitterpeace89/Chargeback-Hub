@@ -64,6 +64,8 @@ policies:
   - object: '/search/jobs'
     actions: ['GET']
   - object: '/m/default_search/search/jobs'
+    actions: ['GET', 'POST']
+  - object: '/m/default_search/search/jobs/*/results'
     actions: ['GET']
   - object: '/m/default_search/search/datasets/*/usage-stats'
     actions: ['GET']
@@ -78,4 +80,6 @@ policies:
   - object: '/insights/metrics/query'
     actions: ['POST']
   - object: '/products/edge/summary/workers'
+    actions: ['GET']
+  - object: '/system-insights/healthcheck'
     actions: ['GET']

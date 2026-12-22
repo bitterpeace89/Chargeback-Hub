@@ -35,13 +35,13 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-**Latest version: 1.0.19**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.19/Chargeback_Hub-1.0.19.tgz
+**Latest version: 1.0.20**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.20/Chargeback_Hub-1.0.20.tgz
 Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
 
 ### Install from Git (recommended — upgrades don't need a new link)
 1. In Cribl, go to Apps and choose the import from Git option.
-2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.19`.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.20`.
 3. Review the app details and complete installation.
 4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
@@ -100,6 +100,7 @@ The app uses only the Cribl product API paths declared in `config/policies.yml` 
 | POST | `/system/metrics/query` | Usage metrics for groups/sources (also used by the history capture) |
 | GET | `/system-insights/ttl`, `/system-insights/metrics`, `/system/settings/insights` | Read-only Insights retention checks (Troubleshooting diagnostics) |
 | POST | `/insights/metrics/query` | Read-only Insights history check (Troubleshooting diagnostics; Cribl.Cloud only) |
+| POST/GET | `/m/default_search/search/jobs`, `.../jobs/*/results` | Small read-only Search jobs run only when you click "Check Search/Lake metrics history" under Setup > Troubleshooting (checks how far back the metrics datasets go) |
 | GET | `/search/usage-groups`, `/m/default_search/search/usage-groups` | Search Usage Groups (Cribl.Cloud only) |
 | GET | `/search/datasets`, `/m/default_search/search/datasets` | Dataset usage stats |
 

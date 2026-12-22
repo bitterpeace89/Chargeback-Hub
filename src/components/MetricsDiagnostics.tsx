@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Card, Text, TextArea } from '@capra/core';
 import type { ConfigGroup } from '../types';
-import { captureHistoryNow, collectMetricsDiagnostics } from '../api';
+import { captureHistoryNow, collectMetricsDiagnostics, collectSearchHistoryProbe } from '../api';
 import { useHistoryStatus } from '../hooks';
 import { APP_VERSION } from '../lib/version';
 
@@ -39,6 +39,16 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
       : 'No history saved yet.';
   const lastRun = history?.meta?.lastRun ? ` Last capture: ${new Date(history.meta.lastRun).toLocaleString()}${history.meta.error ? ` (failed: ${history.meta.error})` : ''}.` : ' It has not run yet.';
 
+  const [searching, setSearching] = useState(false);
+  const runSearch = async () => {
+    setSearching(true);
+    try {
+      setOutput(await collectSearchHistoryProbe());
+    } finally {
+      setSearching(false);
+    }
+  };
+
   const run = async () => {
     setRunning(true);
     try {
@@ -72,6 +82,9 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
         <div style={{ margin: '12px 0' }}>
           <Button variant="secondary" disabled={running} onClick={run}>
             {running ? 'Running…' : 'Run metrics diagnostics'}
+          </Button>{' '}
+          <Button variant="secondary" disabled={searching} onClick={runSearch}>
+            {searching ? 'Searching… (can take a minute)' : 'Check Search/Lake metrics history'}
           </Button>
         </div>
         {output && <TextArea label="Diagnostics output (select all and copy)" value={output} readOnly autoSize={{ minRows: 8, maxRows: 24 }} />}
