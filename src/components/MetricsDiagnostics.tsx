@@ -36,7 +36,7 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
   const runSearch = async () => {
     setSearching(true);
     try {
-      setOutput(await collectSearchHistoryProbe());
+      setOutput(await collectSearchHistoryProbe(setOutput));
     } finally {
       setSearching(false);
     }
@@ -84,7 +84,7 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
             {running ? 'Running…' : 'Run metrics diagnostics'}
           </Button>{' '}
           <Button variant="secondary" disabled={searching} onClick={runSearch}>
-            {searching ? 'Searching… (can take a minute)' : 'Check Search/Lake metrics history'}
+            {searching ? 'Searching… (can take several minutes; results appear as each query finishes)' : 'Check Search/Lake metrics history'}
           </Button>
         </div>
         {output && <TextArea label="Diagnostics output (select all and copy)" value={output} readOnly autoSize={{ minRows: 8, maxRows: 24 }} />}

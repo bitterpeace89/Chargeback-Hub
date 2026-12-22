@@ -716,47 +716,106 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   }, null, 2);
 }
 
-/** Short, safe preview of a search result event: field names plus values cut to 80 characters. */
-function previewEvent(event: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(event).slice(0, 25).map(([k, v]) => [k, typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v]));
+/** Safe preview of a search result event: field names plus long values cut to `maxLen` characters. */
+function previewEvent(event: Record<string, unknown>, maxLen: number): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(event).slice(0, 25).map(([k, v]) => [k, typeof v === 'string' && v.length > maxLen ? `${v.slice(0, maxLen)}…` : v]));
 }
 
 /**
- * Runs one small read-only Cribl Search job and returns its status plus a few events. Used to find out whether the
- * Search/Lake metrics datasets hold longer history than the live metrics store.
+ * Runs one small read-only Cribl Search job and returns its status plus a few events. Waits up to `waitMs` for it to
+ * finish; if it doesn't, the result is flagged INCOMPLETE so partial numbers can't be mistaken for final ones.
  */
-async function runSearchProbe(label: string, query: string, earliest: string) {
+async function runSearchProbe(label: string, query: string, earliest: string, opts: { maxLen?: number; waitMs?: number } = {}) {
+  const { maxLen = 80, waitMs = 150_000 } = opts;
   try {
     const created = await apiFetch<{ items?: Array<{ id?: string }> }>(`/m/${SEARCH_GROUP_ID}/search/jobs`, {
       method: 'POST',
       body: JSON.stringify({ query, earliest, latest: 'now', isPrivate: true }),
     });
     const id = created?.items?.[0]?.id;
-    if (!id) return { label, query, earliest, error: 'no job id returned' };
-    const deadline = Date.now() + 40_000;
+    if (!id) return { label, query, earliest, complete: false, error: 'no job id returned' };
+    const deadline = Date.now() + waitMs;
     for (;;) {
       const res = await fetch(`${API_URL()}/m/${SEARCH_GROUP_ID}/search/jobs/${encodeURIComponent(id)}/results?limit=5&offset=0`);
-      if (!res.ok) return { label, query, earliest, error: `results HTTP ${res.status}: ${(await res.text()).slice(0, 200)}` };
+      if (!res.ok) return { label, query, earliest, complete: false, error: `results HTTP ${res.status}: ${(await res.text()).slice(0, 200)}` };
       const lines = (await res.text()).split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as Record<string, unknown>);
       const header = lines[0] as { isFinished?: boolean; totalEventCount?: number; job?: { status?: string } } | undefined;
-      if (header?.isFinished || Date.now() > deadline) {
-        return { label, query, earliest, status: header?.job?.status, finished: !!header?.isFinished, totalEventCount: header?.totalEventCount, events: lines.slice(1).map(previewEvent) };
+      const finished = !!header?.isFinished;
+      if (finished || Date.now() > deadline) {
+        return {
+          ...(finished ? {} : { INCOMPLETE: `Did not finish within ${Math.round(waitMs / 1000)} seconds (status: ${header?.job?.status ?? 'unknown'}). Any numbers below are partial. Run the check again.` }),
+          label, query, earliest, complete: finished, status: header?.job?.status, totalEventCount: header?.totalEventCount,
+          events: lines.slice(1).map(e => previewEvent(e, maxLen)),
+        };
       }
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise(resolve => setTimeout(resolve, 3000));
     }
   } catch (err) {
-    return { label, query, earliest, error: errorMessage(err) };
+    return { label, query, earliest, complete: false, error: errorMessage(err) };
   }
 }
 
-/** For each metrics dataset: a 3-event sample (fields) and the oldest/newest event time and count over 90 days. */
-export async function collectSearchHistoryProbe(): Promise<string> {
-  const results = [];
-  for (const dataset of ['cribl_metrics', 'cribl_edge_metrics', 'metrics']) {
-    results.push(await runSearchProbe(`${dataset}: sample events (last 30 days)`, `dataset="${dataset}" | limit 3`, '-30d'));
-    results.push(await runSearchProbe(`${dataset}: oldest/newest event and count (last 90 days)`, `dataset="${dataset}" | summarize n=count(), first=min(_time), last=max(_time)`, '-90d'));
+/** The live metrics store's own sums for a UTC day, with no split (so they include the same overlapping series Lake rows do). */
+async function liveMetricSums(dayStart: number): Promise<{ inBytes: number; outBytes: number } | { error: string }> {
+  try {
+    const r = await apiFetch<{ results?: Array<Record<string, number>> }>('/system/metrics/query', {
+      method: 'POST',
+      body: JSON.stringify({ aggs: { aggregations: ['sum("total.in_bytes").as("in")', 'sum("total.out_bytes").as("out")'], cumulative: true }, earliest: dayStart, latest: dayStart + DAY_MS }),
+    });
+    const rows = r?.results ?? [];
+    return { inBytes: rows.reduce((t, x) => t + (x.in ?? 0), 0), outBytes: rows.reduce((t, x) => t + (x.out ?? 0), 0) };
+  } catch (err) {
+    return { error: errorMessage(err) };
   }
-  return JSON.stringify({ note: 'Event times are seconds since epoch. Values are cut to 80 characters.', results }, null, 2);
+}
+
+/**
+ * Checks whether the Lake dataset `cribl_metrics` can supply longer history:
+ *  1. how the total.in_bytes rows are shaped (full `raw` field, to see how the group label is stored),
+ *  2. how far back total.in_bytes goes,
+ *  3. whether Lake's sums for yesterday (UTC) match the live metrics store's, which has that day too.
+ * `onProgress` receives the report after each query, so results show up as they finish.
+ */
+export async function collectSearchHistoryProbe(onProgress?: (report: string) => void): Promise<string> {
+  const results: Array<Record<string, unknown>> = [];
+  let comparison: Record<string, unknown> | undefined;
+  const planned = 3;
+  const report = () => JSON.stringify({
+    note: 'Event times are seconds since epoch. Entries marked INCOMPLETE did not finish and their numbers are partial.',
+    finished: `${results.filter(r => r.complete === true).length} of ${planned} queries finished`,
+    ...(comparison ? { comparison } : {}),
+    results,
+  }, null, 2);
+  const push = (r: Record<string, unknown>) => {
+    results.push(r);
+    onProgress?.(report());
+  };
+
+  push(await runSearchProbe('cribl_metrics: total.in_bytes rows, last 2 days (sample, full raw field)',
+    'dataset="cribl_metrics" | where metric=="total.in_bytes" | limit 3', '-2d', { maxLen: 700 }));
+  push(await runSearchProbe('cribl_metrics: total.in_bytes oldest/newest sample and count (last 45 days)',
+    'dataset="cribl_metrics" | where metric=="total.in_bytes" | summarize n=count(), first=min(_time), last=max(_time)', '-45d'));
+
+  const dayStart = dayStartMs(dayKey(Date.now() - DAY_MS));
+  const from = dayStart / 1000;
+  const to = (dayStart + DAY_MS) / 1000;
+  const lake = await runSearchProbe(`cribl_metrics: sums for ${dayKey(dayStart)} (UTC), total.in_bytes and total.out_bytes`,
+    `dataset="cribl_metrics" | where (metric=="total.in_bytes" or metric=="total.out_bytes") and _time>=${from} and _time<${to} | summarize s=sum(value), n=count() by metric`, '-3d');
+  const live = await liveMetricSums(dayStart);
+  const sumOf = (metric: string) => ((lake as { events?: Array<{ metric?: string; s?: number }> }).events)?.find(e => e.metric === metric)?.s;
+  const lakeIn = sumOf('total.in_bytes');
+  const lakeOut = sumOf('total.out_bytes');
+  comparison = {
+    day: dayKey(dayStart),
+    lakeComplete: lake.complete,
+    live,
+    lake: { inBytes: lakeIn, outBytes: lakeOut },
+    ratioLakeToLive: 'inBytes' in live && lakeIn !== undefined && live.inBytes > 0
+      ? { inBytes: lakeIn / live.inBytes, outBytes: lakeOut !== undefined && live.outBytes > 0 ? lakeOut / live.outBytes : null }
+      : 'not computed (a query failed or did not finish)',
+  };
+  push(lake);
+  return report();
 }
 
 export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {
