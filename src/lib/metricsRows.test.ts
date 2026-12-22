@@ -64,3 +64,17 @@ describe('totalsForWorkerGroup', () => {
     expect(totalsForWorkerGroup('default_fleet', inputs, outputs)).toEqual({ inBytes: 0, inEvents: 0, outBytes: 0, outEvents: 0 });
   });
 });
+
+describe('source matching helpers', () => {
+  it('extracts the source name from metric labels and config ids', async () => {
+    const { sourceNameOf } = await import('./metricsRows');
+    expect(sourceNameOf('syslog:in_syslog')).toBe('in_syslog');
+    expect(sourceNameOf('syslog:in_syslog_tls:tcp')).toBe('in_syslog_tls');
+    expect(sourceNameOf('in_syslog')).toBe('in_syslog');
+  });
+  it('drops protocol child inputs when the parent is present', async () => {
+    const { withoutChildInputs } = await import('./metricsRows');
+    const rows = [{ input: 'syslog:in_syslog_tls' }, { input: 'syslog:in_syslog_tls:tcp' }, { input: 'syslog:other:udp' }];
+    expect(withoutChildInputs(rows).map((r) => r.input)).toEqual(['syslog:in_syslog_tls', 'syslog:other:udp']);
+  });
+});

@@ -1,7 +1,7 @@
 import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
 import { getCriblApiUrl } from './lib/env';
 import { errorMessage, setIssue } from './lib/diagnostics';
-import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup } from './lib/metricsRows';
+import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup, withoutChildInputs } from './lib/metricsRows';
 import { formatBytes, formatNumber } from './utils';
 import { DAY_MS, dayStartMs, earliestSavedDay, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
 import {
@@ -500,9 +500,11 @@ async function fetchSourceMetricsByWorkerGroup(groups: ConfigGroup[], startTime?
   const rows = await queryMetricRows(start, now, ['__worker_group', 'input']);
   if (!rows.some(r => r.__worker_group)) return null;
   const ids = new Map(groups.map(g => [g.id.toLowerCase(), g.id]));
-  return rows.flatMap(r => {
-    const groupId = r.__worker_group ? ids.get(r.__worker_group.toLowerCase()) : undefined;
-    if (!groupId || !r.input) return [];
+  const labeled = rows.filter((r): r is MetricRow & { input: string; __worker_group: string } => typeof r.input === 'string' && typeof r.__worker_group === 'string');
+  const deduped = [...new Set(labeled.map(r => r.__worker_group))].flatMap(wg => withoutChildInputs(labeled.filter(r => r.__worker_group === wg)));
+  return deduped.flatMap(r => {
+    const groupId = ids.get(r.__worker_group.toLowerCase());
+    if (!groupId) return [];
     return [{ input: r.input, group: groupId, inBytes: r['total.in_bytes'] || 0, outBytes: 0, inEvents: r['total.in_events'] || 0, outEvents: 0 }];
   });
 }

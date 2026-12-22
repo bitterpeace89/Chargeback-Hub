@@ -61,3 +61,18 @@ export function totalsForWorkerGroup(groupId: string, inputRows: Row[], outputRo
   const mine = (rows: Row[]) => rows.filter((r) => typeof r.__worker_group === 'string' && r.__worker_group.toLowerCase() === id);
   return deploymentTotals(mine(inputRows), mine(outputRows));
 }
+
+/** The source's own name from a metrics `input` label (`type:name` or `type:name:protocol`) or a config id (`name`, `type:name`). */
+export function sourceNameOf(input: string): string {
+  const parts = input.split(':');
+  return parts.length >= 2 ? parts[1] : parts[0];
+}
+
+/** Drop `type:name:protocol` rows whose `type:name` parent is also present, since the parent already includes them. */
+export function withoutChildInputs<T extends { input: string }>(rows: T[]): T[] {
+  const ids = new Set(rows.map((r) => r.input));
+  return rows.filter((r) => {
+    const parts = r.input.split(':');
+    return !(parts.length >= 3 && ids.has(parts.slice(0, 2).join(':')));
+  });
+}

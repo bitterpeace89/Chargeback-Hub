@@ -3,6 +3,7 @@ import { Card, Table, Text, TextField, Tag, Spinner, EmptyState, defineColumns }
 import type { SortDescriptor } from 'react-aria-components';
 import type { Source, CostCenter, ConfigGroup } from '../types';
 import type { SourceMetrics } from '../api';
+import { sourceNameOf } from '../lib/metricsRows';
 import { formatBytes, formatNumber } from '../utils';
 import { exportCSV, exportPDF } from '../export';
 import { TimeRangeSelector, type TimeRangeKey } from './TimeRangeSelector';
@@ -109,7 +110,7 @@ export function SourcesView({
   const metricsMap = useMemo(() => {
     const map = new Map<string, SourceMetrics>();
     for (const m of sourceMetrics) {
-      const key = `${m.group}:${m.input}`;
+      const key = `${m.group}:${sourceNameOf(m.input)}`;
       const existing = map.get(key);
       if (existing) {
         existing.inBytes += m.inBytes;
@@ -130,7 +131,7 @@ export function SourcesView({
   const items = useMemo((): SourceRow[] => {
     const rows: SourceRow[] = sources.map(source => {
       const sourceName = source.id.split(':').pop() || source.id;
-      const metrics = metricsMap.get(source.id) || metricsMap.get(`${source.groupId}:${sourceName}`);
+      const metrics = metricsMap.get(`${source.groupId}:${sourceNameOf(source.id.slice(source.groupId.length + 1))}`) || metricsMap.get(`${source.groupId}:${sourceName}`);
       const costCenter = getCostCenterForSource(source.id);
       return {
         id: source.id,
