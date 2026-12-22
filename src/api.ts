@@ -107,8 +107,8 @@ export async function fetchWorkerGroups(): Promise<ConfigGroup[]> {
     .map(g => ({ ...g, product: 'stream' as const }));
 }
 
-/** Node counts by lower-cased fleet id from the nodes API (empty when that API returns nothing). */
-async function fetchEdgeNodeCounts(): Promise<Record<string, number>> {
+/** Node counts by lower-cased fleet id. Uses the node list when it has data; otherwise the node summary, filtered per fleet. */
+async function fetchEdgeNodeCounts(fleetIds: string[]): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   try {
     const result = await apiFetch<{ items: Array<{ group: string }> }>('/products/edge/workers');
@@ -121,15 +121,29 @@ async function fetchEdgeNodeCounts(): Promise<Record<string, number>> {
     console.error('Failed to fetch edge node counts:', err);
     setIssue('edge-nodes', `Edge node list (GET /products/edge/workers) failed: ${errorMessage(err)}`, ['edge-fleets']);
   }
+  if (Object.keys(counts).length > 0) return counts;
+  // The list can come back empty while the summary still reports nodes. Count per fleet with a filter, and only trust the
+  // result when the per-fleet counts add up to the overall total (a filter that is ignored would report the total for every fleet).
+  try {
+    const summary = async (filterExp?: string) => {
+      const r = await apiFetch<{ items?: number[] }>(`/products/edge/summary/workers${filterExp ? `?filterExp=${encodeURIComponent(filterExp)}` : ''}`);
+      return r?.items?.[0] ?? 0;
+    };
+    const total = await summary();
+    if (total > 0) {
+      const perFleet = await Promise.all(fleetIds.map(async id => [id.toLowerCase(), await summary(`group=='${id.replace(/'/g, "\\'")}'`)] as const));
+      if (perFleet.reduce((sum, [, n]) => sum + n, 0) === total) return Object.fromEntries(perFleet);
+    }
+  } catch (err) {
+    console.error('Failed to count edge nodes from the summary:', err);
+  }
   return counts;
 }
 
 export async function fetchEdgeFleets(): Promise<ConfigGroup[]> {
   if (isDemoMode()) return demoEdgeFleets();
-  const [result, nodeCounts] = await Promise.all([
-    apiFetch<{ items: Array<ConfigGroup & { parent?: string }> }>('/products/edge/groups'),
-    fetchEdgeNodeCounts(),
-  ]);
+  const result = await apiFetch<{ items: Array<ConfigGroup & { parent?: string }> }>('/products/edge/groups');
+  const nodeCounts = await fetchEdgeNodeCounts(result.items.map(g => g.id));
   return result.items.map(g => {
     const hasParent = !!(g.parent || g.id.includes(':'));
     const parentId = g.parent || (g.id.includes(':') ? g.id.split(':')[0] : undefined);
@@ -606,6 +620,9 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
     queries.push({ label: 'edge fleets: node-count fields', path: '/products/edge/groups', request: {}, error: errorMessage(err) });
   }
   await probeGet('edge node count (summary)', '/products/edge/summary/workers');
+  for (const g of edgeFleets.slice(0, 8)) {
+    await probeGet(`edge node count for fleet "${g.id}" (summary, filtered)`, `/products/edge/summary/workers?filterExp=${encodeURIComponent(`group=='${g.id}'`)}`);
+  }
   for (const g of edgeFleets.slice(0, 5)) {
     queries.push(await run(`metrics for fleet "${g.id}" split by __worker_node (last 24h)`, sysPath, { where: `__worker_group=="${g.id}"`, aggs: aggs(['__worker_group', '__worker_node']), earliest: latest - day, latest }));
   }
