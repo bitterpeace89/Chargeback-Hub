@@ -725,8 +725,8 @@ function previewEvent(event: Record<string, unknown>, maxLen: number): Record<st
  * Runs one small read-only Cribl Search job and returns its status plus a few events. Waits up to `waitMs` for it to
  * finish; if it doesn't, the result is flagged INCOMPLETE so partial numbers can't be mistaken for final ones.
  */
-async function runSearchProbe(label: string, query: string, earliest: string, opts: { maxLen?: number; waitMs?: number } = {}) {
-  const { maxLen = 80, waitMs = 150_000 } = opts;
+async function runSearchProbe(label: string, query: string, earliest: string, opts: { maxLen?: number; waitMs?: number; maxEvents?: number } = {}) {
+  const { maxLen = 80, waitMs = 150_000, maxEvents = 5 } = opts;
   try {
     const created = await apiFetch<{ items?: Array<{ id?: string }> }>(`/m/${SEARCH_GROUP_ID}/search/jobs`, {
       method: 'POST',
@@ -736,7 +736,7 @@ async function runSearchProbe(label: string, query: string, earliest: string, op
     if (!id) return { label, query, earliest, complete: false, error: 'no job id returned' };
     const deadline = Date.now() + waitMs;
     for (;;) {
-      const res = await fetch(`${API_URL()}/m/${SEARCH_GROUP_ID}/search/jobs/${encodeURIComponent(id)}/results?limit=5&offset=0`);
+      const res = await fetch(`${API_URL()}/m/${SEARCH_GROUP_ID}/search/jobs/${encodeURIComponent(id)}/results?limit=${maxEvents}&offset=0`);
       if (!res.ok) return { label, query, earliest, complete: false, error: `results HTTP ${res.status}: ${(await res.text()).slice(0, 200)}` };
       const lines = (await res.text()).split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as Record<string, unknown>);
       const header = lines[0] as { isFinished?: boolean; totalEventCount?: number; job?: { status?: string } } | undefined;
@@ -745,7 +745,7 @@ async function runSearchProbe(label: string, query: string, earliest: string, op
         return {
           ...(finished ? {} : { INCOMPLETE: `Did not finish within ${Math.round(waitMs / 1000)} seconds (status: ${header?.job?.status ?? 'unknown'}). Any numbers below are partial. Run the check again.` }),
           label, query, earliest, complete: finished, status: header?.job?.status, totalEventCount: header?.totalEventCount,
-          events: lines.slice(1).map(e => previewEvent(e, maxLen)),
+          events: lines.slice(1, maxEvents + 1).map(e => previewEvent(e, maxLen)),
         };
       }
       await new Promise(resolve => setTimeout(resolve, 3000));
@@ -755,66 +755,78 @@ async function runSearchProbe(label: string, query: string, earliest: string, op
   }
 }
 
-/** The live metrics store's own sums for a UTC day, with no split (so they include the same overlapping series Lake rows do). */
-async function liveMetricSums(dayStart: number): Promise<{ inBytes: number; outBytes: number } | { error: string }> {
-  try {
-    const r = await apiFetch<{ results?: Array<Record<string, number>> }>('/system/metrics/query', {
-      method: 'POST',
-      body: JSON.stringify({ aggs: { aggregations: ['sum("total.in_bytes").as("in")', 'sum("total.out_bytes").as("out")'], cumulative: true }, earliest: dayStart, latest: dayStart + DAY_MS }),
-    });
-    const rows = r?.results ?? [];
-    return { inBytes: rows.reduce((t, x) => t + (x.in ?? 0), 0), outBytes: rows.reduce((t, x) => t + (x.out ?? 0), 0) };
-  } catch (err) {
-    return { error: errorMessage(err) };
-  }
-}
+type LakeRow = { metric?: string; worker_group?: string | null; input?: string | null; output?: string | null; s?: number };
 
 /**
- * Checks whether the Lake dataset `cribl_metrics` can supply longer history:
- *  1. how the total.in_bytes rows are shaped (full `raw` field, to see how the group label is stored),
- *  2. how far back total.in_bytes goes,
- *  3. whether Lake's sums for yesterday (UTC) match the live metrics store's, which has that day too.
- * `onProgress` receives the report after each query, so results show up as they finish.
+ * Checks whether the Lake dataset `cribl_metrics` matches the live metrics store, group by group, for yesterday (UTC):
+ * Lake's per-group, per-input / per-output sums are reduced with the same rules the app uses on live data
+ * (labeled rows only, child inputs dropped) and compared with the live numbers. A match means Lake can backfill older days.
+ * `onProgress` receives the report as soon as the Lake query finishes.
  */
 export async function collectSearchHistoryProbe(onProgress?: (report: string) => void): Promise<string> {
+  const dayStart = dayStartMs(dayKey(Date.now() - DAY_MS));
+  const day = dayKey(dayStart);
   const results: Array<Record<string, unknown>> = [];
   let comparison: Record<string, unknown> | undefined;
-  const planned = 3;
   const report = () => JSON.stringify({
-    note: 'Event times are seconds since epoch. Entries marked INCOMPLETE did not finish and their numbers are partial.',
-    finished: `${results.filter(r => r.complete === true).length} of ${planned} queries finished`,
+    note: `Compares Lake (cribl_metrics) with the live metrics store for ${day} (UTC). If the query shows INCOMPLETE, its numbers are partial: run the check again.`,
+    finished: `${results.filter(r => r.complete === true).length} of 1 queries finished`,
     ...(comparison ? { comparison } : {}),
-    results,
+    results: results.map(r => ({ ...r, events: Array.isArray(r.events) ? [`${r.events.length} rows (first 12 shown)`, ...r.events.slice(0, 12)] : r.events })),
   }, null, 2);
-  const push = (r: Record<string, unknown>) => {
-    results.push(r);
-    onProgress?.(report());
-  };
 
-  push(await runSearchProbe('cribl_metrics: total.in_bytes rows, last 2 days (sample, full raw field)',
-    'dataset="cribl_metrics" | where metric=="total.in_bytes" | limit 3', '-2d', { maxLen: 700 }));
-  push(await runSearchProbe('cribl_metrics: total.in_bytes oldest/newest sample and count (last 45 days)',
-    'dataset="cribl_metrics" | where metric=="total.in_bytes" | summarize n=count(), first=min(_time), last=max(_time)', '-45d'));
+  const lake = await runSearchProbe(
+    `cribl_metrics: ${day} sums by metric, group, input, output`,
+    `dataset="cribl_metrics" | where (metric=="total.in_bytes" or metric=="total.out_bytes" or metric=="total.in_events" or metric=="total.out_events") and _time>=${dayStart / 1000} and _time<${(dayStart + DAY_MS) / 1000} | summarize s=sum(value) by metric, worker_group, input, output`,
+    '-3d', { maxEvents: 3000, waitMs: 240_000 });
+  results.push(lake);
+  onProgress?.(report());
 
-  const dayStart = dayStartMs(dayKey(Date.now() - DAY_MS));
-  const from = dayStart / 1000;
-  const to = (dayStart + DAY_MS) / 1000;
-  const lake = await runSearchProbe(`cribl_metrics: sums for ${dayKey(dayStart)} (UTC), total.in_bytes and total.out_bytes`,
-    `dataset="cribl_metrics" | where (metric=="total.in_bytes" or metric=="total.out_bytes") and _time>=${from} and _time<${to} | summarize s=sum(value), n=count() by metric`, '-3d');
-  const live = await liveMetricSums(dayStart);
-  const sumOf = (metric: string) => ((lake as { events?: Array<{ metric?: string; s?: number }> }).events)?.find(e => e.metric === metric)?.s;
-  const lakeIn = sumOf('total.in_bytes');
-  const lakeOut = sumOf('total.out_bytes');
-  comparison = {
-    day: dayKey(dayStart),
-    lakeComplete: lake.complete,
-    live,
-    lake: { inBytes: lakeIn, outBytes: lakeOut },
-    ratioLakeToLive: 'inBytes' in live && lakeIn !== undefined && live.inBytes > 0
-      ? { inBytes: lakeIn / live.inBytes, outBytes: lakeOut !== undefined && live.outBytes > 0 ? lakeOut / live.outBytes : null }
-      : 'not computed (a query failed or did not finish)',
-  };
-  push(lake);
+  const lakeRows = (lake as { events?: LakeRow[] }).events;
+  if (lake.complete && lakeRows) {
+    try {
+      const [liveIn, liveOut] = await Promise.all([
+        queryMetricRows(dayStart, dayStart + DAY_MS, ['__worker_group', 'input']),
+        queryMetricRows(dayStart, dayStart + DAY_MS, ['__worker_group', 'output']),
+      ]);
+      const FIELD: Record<string, string> = { 'total.in_bytes': 'total.in_bytes', 'total.in_events': 'total.in_events', 'total.out_bytes': 'total.out_bytes', 'total.out_events': 'total.out_events' };
+      const lakeIn = new Map<string, Record<string, unknown>>();
+      const lakeOut = new Map<string, Record<string, unknown>>();
+      for (const r of lakeRows) {
+        if (!r.worker_group || !r.metric || !FIELD[r.metric] || typeof r.s !== 'number') continue;
+        const isIn = r.metric.startsWith('total.in_');
+        const label = isIn ? r.input : r.output;
+        if (typeof label !== 'string') continue;
+        const map = isIn ? lakeIn : lakeOut;
+        const key = `${r.worker_group}|${label}`;
+        const row = map.get(key) ?? { __worker_group: r.worker_group, [isIn ? 'input' : 'output']: label };
+        row[FIELD[r.metric]] = r.s;
+        map.set(key, row);
+      }
+      const groupNames = new Map<string, string>();
+      for (const r of [...liveIn, ...liveOut, ...lakeIn.values(), ...lakeOut.values()]) {
+        const g = (r as { __worker_group?: string }).__worker_group;
+        if (g) groupNames.set(g.toLowerCase(), g);
+      }
+      const ratio = (lakeValue: number, liveValue: number) => (liveValue > 0 ? Math.round((lakeValue / liveValue) * 10000) / 10000 : lakeValue === 0 ? 1 : null);
+      const perGroup = [...groupNames.values()].map(g => {
+        const live = totalsForWorkerGroup(g, liveIn, liveOut);
+        const lakeT = totalsForWorkerGroup(g, [...lakeIn.values()], [...lakeOut.values()]);
+        const ratios = { inBytes: ratio(lakeT.inBytes, live.inBytes), outBytes: ratio(lakeT.outBytes, live.outBytes), inEvents: ratio(lakeT.inEvents, live.inEvents), outEvents: ratio(lakeT.outEvents, live.outEvents) };
+        const ok = Object.values(ratios).every(v => v !== null && Math.abs(v - 1) <= 0.01);
+        return { group: g, matchWithin1Percent: ok, live, lake: lakeT, ratioLakeToLive: ratios };
+      });
+      const bad = perGroup.filter(g => !g.matchWithin1Percent).map(g => g.group);
+      comparison = {
+        day,
+        verdict: perGroup.length === 0 ? 'no rows to compare' : bad.length === 0 ? 'Lake matches live metrics for every group (within 1%)' : `Lake differs from live metrics for: ${bad.join(', ')}`,
+        perGroup,
+      };
+    } catch (err) {
+      comparison = { day, error: errorMessage(err) };
+    }
+  }
+  onProgress?.(report());
   return report();
 }
 
