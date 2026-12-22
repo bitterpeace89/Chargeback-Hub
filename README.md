@@ -199,7 +199,7 @@ Internal use only; no LICENSE file is shipped with this app.
 | Author | Adam Perry, Justin Des Lauriers |
 | Support Model | internal-only |
 | Support Label | Internal Only |
-| Support Contact | Adam Perry |
+| Support Contact | Adam Perry, Justin Des Lauriers |
 | License | Internal use only |
 | Product Tags | stream, edge, search |
 | Category | FinOps / Chargeback |
