@@ -39,7 +39,7 @@ export function TimeRangeSelector({ value, onChange }: TimeRangeSelectorProps) {
   const formatDay = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, whiteSpace: 'nowrap' }}>
       <Text variant="body-sm-normal" color="tertiary">{formatDay(start)} – {formatDay(end)}</Text>
       <ToggleButtonGroup
         aria-label="Time range"

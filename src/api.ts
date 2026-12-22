@@ -136,7 +136,7 @@ export async function fetchEdgeFleets(): Promise<ConfigGroup[]> {
       isFleet: true,
       isSubfleet: hasParent,
       parentId,
-      nodeCount: nodeCounts[g.id] ?? 0,
+      nodeCount: Object.keys(nodeCounts).length > 0 ? (nodeCounts[g.id] ?? 0) : undefined,
     };
   });
 }
@@ -378,6 +378,36 @@ async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, en
   }
 }
 
+let historyStartPromise: Promise<number | undefined> | undefined;
+
+/** Epoch ms of the oldest metrics sample in the store (undefined if it can't be determined). Cached for the session. */
+function metricsHistoryStart(): Promise<number | undefined> {
+  historyStartPromise ??= (async () => {
+    try {
+      const now = Date.now();
+      const result = await apiFetch<{ results?: Array<{ first?: number }> }>('/system/metrics/query', {
+        method: 'POST',
+        body: JSON.stringify({ aggs: { aggregations: ['min(_time).as(first)'], cumulative: true }, earliest: now - 400 * 24 * 60 * 60 * 1000, latest: now }),
+      });
+      const first = result?.results?.[0]?.first;
+      if (typeof first !== 'number' || !Number.isFinite(first) || first <= 0) return undefined;
+      return first < 1e12 ? first * 1000 : first;
+    } catch {
+      return undefined;
+    }
+  })();
+  return historyStartPromise;
+}
+
+/** Warn when the selected range starts before the metrics store's history, since longer ranges then show identical totals. */
+async function noteMetricsHistory(key: string, startTime: number | undefined, tabs: string[]): Promise<void> {
+  const first = startTime ? await metricsHistoryStart() : undefined;
+  const day = 24 * 60 * 60 * 1000;
+  setIssue(key, first && startTime && first > startTime + day
+    ? `Metrics in this environment only go back to ${new Date(first).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}. Ranges that start earlier show the same data as a range starting then.`
+    : null, tabs);
+}
+
 /**
  * Cribl.Cloud labels worker metrics with `__worker_group` (there is no `group` dimension). Input-labeled series carry only "in"
  * figures and output-labeled series only "out" figures, so each is queried on its own and summed per group. Returns null when
@@ -427,6 +457,8 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   const sysPath = '/system/metrics/query';
   const w = workerGroups[0];
   const e = edgeFleets[0];
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
   const queries = [
     await run('system: split by __worker_group and input', sysPath, { aggs: aggs(['__worker_group', 'input']), earliest, latest }),
     await run('system: split by __worker_group and output', sysPath, { aggs: aggs(['__worker_group', 'output']), earliest, latest }),
@@ -435,6 +467,14 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   ];
   for (const g of [w, e]) {
     if (g) queries.push(await run(`system: filtered to __worker_group "${g.id}"`, sysPath, { where: `__worker_group=="${g.id}"`, aggs: aggs(['__worker_group']), earliest, latest }));
+  }
+  queries.push(await run('first/last sample time per group (last 400 days, seconds since epoch)', sysPath, {
+    aggs: { aggregations: ['min(_time).as(first)', 'max(_time).as(last)'], cumulative: true, splitBys: ['__worker_group'] },
+    earliest: latest - 400 * day,
+    latest,
+  }));
+  for (const [label, ms] of [['1 hour', hour], ['1 day', day], ['7 days', 7 * day], ['30 days', 30 * day], ['90 days', 90 * day]] as const) {
+    queries.push(await run(`window check: last ${label}, split by __worker_group`, sysPath, { aggs: aggs(['__worker_group']), earliest: latest - ms, latest }));
   }
   try {
     const nodes = await apiFetch<{ items?: Array<{ group?: string; status?: string; connectionStatus?: string; disconnected?: boolean }>; count?: number; totalCount?: number }>('/products/edge/workers');
@@ -499,6 +539,7 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
     try {
       const byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
       if (byGroup) {
+        await noteMetricsHistory(`metrics-history:${scope.join()}`, startTime, scope);
         const identical = groupsWithIdenticalTotals(byGroup);
         note(identical.length > 0
           ? `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. These numbers may be inaccurate.`
@@ -604,6 +645,7 @@ export async function fetchAllSourceMetrics(groups: ConfigGroup[], startTime?: n
     try {
       const byGroup = await fetchSourceMetricsByWorkerGroup(streamGroups, startTime, endTime);
       if (byGroup) {
+        await noteMetricsHistory('metrics-history:sources', startTime, ['sources']);
         setIssue('source-metrics', null);
         return byGroup;
       }
