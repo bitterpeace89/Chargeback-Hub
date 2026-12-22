@@ -15,6 +15,7 @@ import { GoatIllustration } from './GoatIllustration';
 import { getTimeRangeMs, type TimeRangeKey } from './TimeRangeSelector';
 import { useIssues } from '../lib/diagnostics';
 import { MetricsDiagnostics } from './MetricsDiagnostics';
+import { ChangeLog } from './ChangeLog';
 
 const tabItems = [
   { key: 'summary', name: 'Summary' },
@@ -39,32 +40,40 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
   const [edgeFleetsTimeRange, setEdgeFleetsTimeRange] = useState<TimeRangeKey>('7d');
   const [searchUsageTimeRange, setSearchUsageTimeRange] = useState<TimeRangeKey>('7d');
 
-  const workerGroups = useWorkerGroups();
-  const edgeFleets = useEdgeFleets();
-  const searchUsageGroups = useSearchUsageGroups();
-  const allGroups = useAllGroups();
+  // Each tab's data is fetched the first time that tab is opened (and kept afterwards), not all at once on load.
+  const [visited, setVisited] = useState<ReadonlySet<TabId>>(() => new Set<TabId>(['summary']));
+  const needs = (...tabs: TabId[]) => tabs.some(t => visited.has(t));
+  const openTab = (tab: TabId) => {
+    setActiveTab(tab);
+    setVisited(prev => (prev.has(tab) ? prev : new Set(prev).add(tab)));
+  };
+
+  const workerGroups = useWorkerGroups(needs('worker-groups', 'setup'));
+  const edgeFleets = useEdgeFleets(needs('edge-fleets', 'setup'));
+  const searchUsageGroups = useSearchUsageGroups(needs('summary', 'search-usage', 'cost-centers'));
+  const allGroups = useAllGroups(needs('summary', 'sources', 'cost-centers'));
   const costCenters = useCostCenters();
-  const teams = useTeams();
-  const users = useUsers();
-  const sources = useSources(allGroups.data || []);
-  const datasets = useDatasets();
+  const teams = useTeams(needs('cost-centers'));
+  const users = useUsers(needs('cost-centers'));
+  const sources = useSources(allGroups.data || [], needs('sources', 'cost-centers'));
+  const datasets = useDatasets(needs('search-usage'));
 
   const { startTime: sourcesStart, endTime: sourcesEnd } = useMemo(() => getTimeRangeMs(sourcesTimeRange), [sourcesTimeRange]);
-  const sourceMetrics = useSourceMetrics(allGroups.data || [], sourcesStart, sourcesEnd);
+  const sourceMetrics = useSourceMetrics(allGroups.data || [], sourcesStart, sourcesEnd, needs('sources'));
 
   const { startTime: summaryStart, endTime: summaryEnd } = useMemo(() => getTimeRangeMs(summaryTimeRange), [summaryTimeRange]);
-  const summaryGroupMetrics = useGroupMetrics(allGroups.data || [], summaryStart, summaryEnd);
+  const summaryGroupMetrics = useGroupMetrics(allGroups.data || [], summaryStart, summaryEnd, needs('summary'));
 
   const { startTime: wgStart, endTime: wgEnd } = useMemo(() => getTimeRangeMs(workerGroupsTimeRange), [workerGroupsTimeRange]);
-  const workerGroupMetrics = useGroupMetrics(workerGroups.data || [], wgStart, wgEnd);
+  const workerGroupMetrics = useGroupMetrics(workerGroups.data || [], wgStart, wgEnd, needs('worker-groups'));
 
   const { startTime: efStart, endTime: efEnd } = useMemo(() => getTimeRangeMs(edgeFleetsTimeRange), [edgeFleetsTimeRange]);
-  const edgeFleetMetrics = useGroupMetrics(edgeFleets.data || [], efStart, efEnd);
+  const edgeFleetMetrics = useGroupMetrics(edgeFleets.data || [], efStart, efEnd, needs('edge-fleets'));
 
   const { startTime: searchStart, endTime: searchEnd } = useMemo(() => getTimeRangeMs(searchUsageTimeRange), [searchUsageTimeRange]);
-  const searchJobs = useSearchJobs(searchStart, searchEnd);
-  const summaryJobs = useSearchJobs(summaryStart, summaryEnd);
-  const datasetUsage = useDatasetUsage(datasets.data || [], searchStart, searchEnd);
+  const searchJobs = useSearchJobs(searchStart, searchEnd, needs('search-usage'));
+  const summaryJobs = useSearchJobs(summaryStart, summaryEnd, needs('summary'), 'summary');
+  const datasetUsage = useDatasetUsage(datasets.data || [], searchStart, searchEnd, needs('search-usage'));
 
   const issues = useIssues(activeTab);
 
@@ -99,14 +108,14 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
       <TabNav
         aria-label="Dashboard sections"
         activeKey={activeTab}
-        onTabPress={(key) => setActiveTab(key as TabId)}
+        onTabPress={(key) => openTab(key as TabId)}
         items={tabItems}
       />
 
       {!demoMode && issues.length > 0 && (
         <Alert appearance="warning" title="Usage data notices">
           {issues.map((message) => <div key={message}>{message}</div>)}
-          <Button variant="tertiary" onClick={() => setActiveTab('setup')}>Open Setup for troubleshooting and saved history</Button>
+          <Button variant="tertiary" onClick={() => openTab('setup')}>Open Setup for troubleshooting and saved history</Button>
         </Alert>
       )}
 
@@ -205,6 +214,7 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
         {activeTab === 'setup' && (
           <>
             <BillingSetup costCenters={costCenters.data || []} loading={costCenters.loading} />
+            {!demoMode && <ChangeLog />}
             {!demoMode && (
               <MetricsDiagnostics
                 workerGroups={workerGroups.data || []}

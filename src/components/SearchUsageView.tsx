@@ -202,7 +202,7 @@ export function SearchUsageView({
     for (const job of searchJobs) {
       const email = emailById.get(job.user) ?? job.displayUsername ?? job.user;
       const entry = byUser.get(job.user) ?? { email, groupIds: new Set<string>(), queryCount: 0, searchSeconds: 0, bytesScanned: 0 };
-      entry.queryCount += 1;
+      entry.queryCount += job.jobCount ?? 1;
       entry.searchSeconds += jobCpuSeconds(job) ?? 0;
       entry.bytesScanned += job.totalBytesScanned ?? 0;
       byUser.set(job.user, entry);

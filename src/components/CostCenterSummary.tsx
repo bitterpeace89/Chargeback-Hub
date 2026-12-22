@@ -215,7 +215,7 @@ export function CostCenterSummary({
       if (seconds === undefined) continue;
       for (const gid of userToGroups.get(job.user) ?? []) {
         const entry = map.get(gid) ?? { queryCount: 0, searchSeconds: 0 };
-        entry.queryCount += 1;
+        entry.queryCount += job.jobCount ?? 1;
         entry.searchSeconds += seconds;
         map.set(gid, entry);
       }

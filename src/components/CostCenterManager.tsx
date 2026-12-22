@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo } from 'react';
+import { lastChangedText } from '../lib/audit';
 import { Text, Button, TextField, Checkbox, Alert, Card, Tag, EmptyState, Spinner } from '@capra/core';
 import type { CostCenter, ConfigGroup, SearchUsageGroup, Team, User, SearchUser, Source } from '../types';
 import { generateId } from '../utils';
@@ -436,6 +437,9 @@ export function CostCenterManager({ costCenters, allGroups, sources, searchUsage
                     <Card.Content>
                       {cc.description && (
                         <Text variant="body-sm-normal" color="secondary">{cc.description}</Text>
+                      )}
+                      {lastChangedText(cc) && (
+                        <div><Text variant="body-sm-normal" color="tertiary">{lastChangedText(cc)}</Text></div>
                       )}
                       <div className="cc-group-tags">
                         {groupIds.length === 0 && (cc.sourceIds || []).length === 0 && (cc.searchGroupIds || []).length === 0 && (cc.teamIds || []).length === 0 && (cc.userIds || []).length === 0 && (cc.searchUserIds || []).length === 0 ? (

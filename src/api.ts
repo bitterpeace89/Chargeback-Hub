@@ -1,9 +1,11 @@
 import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
-import { getCriblApiUrl } from './lib/env';
+import { getCriblApiUrl, getCriblUser } from './lib/env';
+import { stampCostCenter } from './lib/audit';
 import { errorMessage, setIssue } from './lib/diagnostics';
 import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup, withoutChildInputs } from './lib/metricsRows';
 import { formatBytes, formatNumber } from './utils';
-import { DAY_MS, dayStartMs, earliestSavedDay, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
+import { finalDaysInRange, earliestSearchDay, searchMonthKeysBetween, SEARCH_META_KEY, type SearchHistoryMeta, type SearchMonthDoc } from '../shared/searchHistory';
+import { DAY_MS, dayKey, dayStartMs, earliestSavedDay, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
 import {
   isDemoMode, demoWorkerGroups, demoEdgeFleets, demoSources, demoTeams, demoUsers, demoSearchUsageGroups,
   demoSearchJobs, demoDatasets, demoDatasetUsage, demoGroupMetrics, demoSourceMetrics,
@@ -14,7 +16,6 @@ const API_URL = () => getCriblApiUrl() || '/api/v1';
 
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const url = `${API_URL()}${path}`;
-  console.log(`API ${options?.method || 'GET'}: ${url}`);
 
   const response = await fetch(url, {
     ...options,
@@ -24,13 +25,10 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
     },
   });
 
-  console.log(`API Response: ${response.status} ${response.statusText}`);
-
   if (!response.ok) {
     let errorMsg = `API error: ${response.status} ${response.statusText}`;
     try {
       const errorText = await response.text();
-      console.error(`API Error body:`, errorText);
       errorMsg += ` - ${errorText}`;
     } catch {
       // ignore
@@ -44,14 +42,12 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
 
   try {
     const text = await response.text();
-    console.log('API Response raw text:', text);
 
     if (!text) {
       return undefined as T;
     }
 
     const data = JSON.parse(text);
-    console.log('API Response parsed data:', data);
     return data;
   } catch (err) {
     console.error('API Response parse error:', err);
@@ -61,17 +57,13 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
 
 async function kvGet<T>(key: string): Promise<T | undefined> {
   const url = `${API_URL()}/kvstore/${key}`;
-  console.log(`KV GET: ${url}`);
   const response = await fetch(url, { cache: 'no-store' });
-  console.log(`KV Response: ${response.status}`);
   if (!response.ok) throw new Error(`KV error: ${response.status}`);
   const text = await response.text();
-  console.log('KV raw text:', text);
   if (!text) return undefined;
   try {
     return JSON.parse(text);
   } catch {
-    console.warn('KV value not JSON, raw:', text);
     return undefined;
   }
 }
@@ -79,13 +71,11 @@ async function kvGet<T>(key: string): Promise<T | undefined> {
 async function kvPut(key: string, value: unknown): Promise<void> {
   const url = `${API_URL()}/kvstore/${key}`;
   const body = JSON.stringify(value);
-  console.log(`KV PUT: ${url}`, body);
   const response = await fetch(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'text/plain' },
     body,
   });
-  console.log(`KV PUT Response: ${response.status}`);
   if (!response.ok) throw new Error(`KV PUT error: ${response.status}`);
 }
 
@@ -159,7 +149,7 @@ export async function fetchEdgeFleets(): Promise<ConfigGroup[]> {
 }
 
 export async function fetchSourcesForGroup(groupId: string, groupName: string, product: 'stream' | 'edge'): Promise<Source[]> {
-  const result = await apiFetch<{ items: Array<{ id: string; type?: string; description?: string; disabled?: boolean }> }>(`/m/${groupId}/system/inputs`);
+  const result = await apiFetch<{ items: Array<{ id: string; type?: string; description?: string; disabled?: boolean }> }>(`/m/${encodeURIComponent(groupId)}/system/inputs`);
   return (result.items || []).map(s => ({
     id: `${groupId}:${s.id}`,
     groupId,
@@ -242,33 +232,83 @@ export async function fetchSearchUsageGroups(): Promise<SearchUsageGroup[]> {
 
 /** Real per-job search activity: GET /search/jobs. No CPU-seconds/cost field exists — only
  *  timeStarted/timeCompleted (wall-clock job duration) and the owning user. */
-export async function fetchSearchJobs(startTime?: number, endTime?: number, limit = 500): Promise<SearchJob[]> {
+const MAX_JOB_PAGES = 6;
+
+export async function fetchSearchJobs(startTime?: number, endTime?: number, limit = 500, tab: 'search-usage' | 'summary' = 'search-usage'): Promise<SearchJob[]> {
   if (isDemoMode()) return demoSearchJobs(startTime, endTime);
   const hasMetrics = (j: SearchJob) => j.cpuMetrics !== undefined || j.totalBytesScanned !== undefined;
+  // The job list defaults to oldest-first, so a single page can miss the newest jobs. Read pages until one comes back short.
   const load = async (pageSize: number, short: boolean) => {
-    const params = new URLSearchParams({
-      ...(short ? { output: 'short' } : {}),
-      limit: String(pageSize),
-      offset: '0',
-      ...(startTime ? { earliest: String(startTime) } : {}),
-      ...(endTime ? { latest: String(endTime) } : {}),
-    });
-    const result = await apiFetch<{ items: SearchJob[]; count?: number }>(`/m/${SEARCH_GROUP_ID}/search/jobs?${params}`);
-    return result?.items || [];
+    const items: SearchJob[] = [];
+    for (let page = 0; page < MAX_JOB_PAGES; page++) {
+      const params = new URLSearchParams({
+        ...(short ? { output: 'short' } : {}),
+        limit: String(pageSize),
+        offset: String(page * pageSize),
+        ...(startTime ? { earliest: String(startTime) } : {}),
+        ...(endTime ? { latest: String(endTime) } : {}),
+      });
+      const result = await apiFetch<{ items: SearchJob[]; count?: number }>(`/m/${SEARCH_GROUP_ID}/search/jobs?${params}`);
+      const got = result?.items || [];
+      items.push(...got);
+      if (got.length < pageSize) return { items, truncated: false };
+    }
+    return { items, truncated: true };
   };
   try {
-    let items = await load(limit, true);
+    let { items, truncated } = await load(limit, true);
     // `output=short` may omit per-job CPU/bytes-scanned metrics; if so, ask for full job records.
-    if (items.length > 0 && !items.some(hasMetrics)) items = await load(Math.min(limit, 200), false);
+    if (items.length > 0 && !items.some(hasMetrics)) ({ items, truncated } = await load(Math.min(limit, 200), false));
     setIssue('search-jobs', items.length > 0 && !items.some(hasMetrics)
       ? 'Search jobs were returned without CPU or bytes-scanned metrics, so search time falls back to each job\'s wall-clock duration.'
       : null, ['search-usage']);
-    return items;
+    return await addSavedSearchHistory(items, startTime, endTime, truncated, tab);
   } catch (err) {
     console.error('Failed to fetch search jobs:', err);
     setIssue('search-jobs', `Search jobs (GET /m/default_search/search/jobs) failed: ${errorMessage(err)}`, ['search-usage']);
     return [];
   }
+}
+
+/**
+ * Replace live jobs on days the app has saved (final, whole UTC days inside the range) with the saved per-user totals, so
+ * ranges longer than Cribl's job list still add up and a long job list can't be cut short. Other days stay live.
+ */
+async function addSavedSearchHistory(live: SearchJob[], startTime: number | undefined, endTime: number | undefined, truncated: boolean, tab: string): Promise<SearchJob[]> {
+  const noticeKey = `search-history:${tab}`;
+  const now = Math.min(endTime || Date.now(), Date.now());
+  if (!startTime) {
+    setIssue(noticeKey, null);
+    return live;
+  }
+  let months: Array<SearchMonthDoc | undefined> = [];
+  try {
+    months = await readDocs<SearchMonthDoc>(searchMonthKeysBetween(startTime, now));
+  } catch {
+    // saved history is optional
+  }
+  const { rows, days } = finalDaysInRange(months, startTime, now);
+  const kept = days.size > 0 ? live.filter(j => !j.timeCreated || !days.has(dayKey(j.timeCreated))) : live;
+  const saved: SearchJob[] = rows.map(r => ({
+    id: `saved:${r.day}:${r.user}`, user: r.user, displayUsername: r.name, status: 'saved',
+    timeCreated: dayStartMs(r.day) + 12 * 60 * 60 * 1000, jobCount: r.totals[0],
+    cpuMetrics: { billableCPUSeconds: r.totals[1] }, totalBytesScanned: r.totals[2],
+  }));
+
+  const liveStarts = live.map(j => j.timeCreated).filter((t): t is number => typeof t === 'number');
+  const liveFirst = liveStarts.length ? Math.min(...liveStarts) : undefined;
+  const savedDay = earliestSearchDay(months);
+  const savedFirst = savedDay ? dayStartMs(savedDay) : undefined;
+  const earliest = Math.min(liveFirst ?? Infinity, savedFirst ?? Infinity);
+  if (truncated) {
+    setIssue(noticeKey, `This range has more Search jobs than the app reads at once (${MAX_JOB_PAGES * 500}), so some are not counted. Saved daily history fills in days it has already finalized.`, [tab]);
+  } else if (Number.isFinite(earliest) && earliest > startTime + DAY_MS) {
+    setIssue(noticeKey, `No Search jobs were found before ${shortDate(earliest)} (none ran, or Cribl no longer keeps them). `
+      + (savedFirst ? `Chargeback Hub's saved Search history goes back to ${shortDate(savedFirst)}.` : 'Chargeback Hub has not saved any Search history yet; it saves daily per-user totals on a schedule, so longer ranges fill in over time.'), [tab]);
+  } else {
+    setIssue(noticeKey, null);
+  }
+  return [...kept, ...saved];
 }
 
 export async function fetchDatasets(): Promise<SearchDataset[]> {
@@ -427,9 +467,21 @@ async function noteMetricsHistory(key: string, startTime: number | undefined, ta
 
 const shortDate = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
-async function readHistoryMonths(from: number, to: number): Promise<Array<MonthDoc | undefined>> {
-  return Promise.all(monthKeysBetween(from, to).map(key => kvGet<MonthDoc>(key).catch(() => undefined)));
+const historyCache = new Map<string, { at: number; doc: unknown }>();
+const HISTORY_CACHE_MS = 5 * 60 * 1000;
+
+/** Saved-history documents by key, cached briefly so changing the time range doesn't re-read the same ones. */
+async function readDocs<T>(keys: string[]): Promise<Array<T | undefined>> {
+  return Promise.all(keys.map(async key => {
+    const hit = historyCache.get(key);
+    if (hit && Date.now() - hit.at < HISTORY_CACHE_MS) return hit.doc as T | undefined;
+    const doc = await kvGet<T>(key).catch(() => undefined);
+    historyCache.set(key, { at: Date.now(), doc });
+    return doc;
+  }));
 }
+
+const readHistoryMonths = (from: number, to: number) => readDocs<MonthDoc>(monthKeysBetween(from, to));
 
 export async function fetchHistoryMeta(): Promise<HistoryMeta | undefined> {
   if (isDemoMode()) return undefined;
@@ -441,22 +493,39 @@ export interface HistoryStatus {
   days: number;
   earliest?: string;
   latest?: string;
+  search: { meta?: SearchHistoryMeta; days: number; earliest?: string; latest?: string };
 }
 
 /** What the app has saved so far (read-only). */
 export async function fetchHistoryStatus(): Promise<HistoryStatus> {
   const now = Date.now();
-  const months = await readHistoryMonths(now - 366 * DAY_MS, now);
+  const from = now - 366 * DAY_MS;
+  const [months, searchMonths, meta, searchMeta] = await Promise.all([
+    readHistoryMonths(from, now),
+    readDocs<SearchMonthDoc>(searchMonthKeysBetween(from, now)),
+    fetchHistoryMeta(),
+    kvGet<SearchHistoryMeta>(SEARCH_META_KEY).catch(() => undefined),
+  ]);
   const days = months.flatMap(m => Object.keys(m?.days ?? {})).sort();
-  return { meta: await fetchHistoryMeta(), days: days.length, earliest: days[0], latest: days[days.length - 1] };
+  const searchDays = searchMonths.flatMap(m => Object.keys(m?.days ?? {})).sort();
+  return {
+    meta, days: days.length, earliest: days[0], latest: days[days.length - 1],
+    search: { meta: searchMeta, days: searchDays.length, earliest: searchDays[0], latest: searchDays[searchDays.length - 1] },
+  };
 }
 
-/** Run the history capture now (the same endpoint the schedule calls). Resolves with a one-line result. */
+/** Run both history captures now (the same endpoints the schedules call). Resolves with a one-line result. */
 export async function captureHistoryNow(): Promise<string> {
-  const res = await fetch(`${API_URL()}/endpoints/history-snapshot`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' });
-  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; captured?: string[]; groups?: number; error?: string };
-  if (!res.ok || !body.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
-  return `Captured ${body.captured?.length ?? 0} day(s) for ${body.groups ?? 0} group(s).`;
+  const call = async (name: string) => {
+    const res = await fetch(`${API_URL()}/endpoints/${name}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' });
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; captured?: string[]; groups?: number; jobs?: number; days?: number; truncated?: boolean; error?: string };
+    if (!res.ok || !body.ok) throw new Error(`${name}: ${body.error ?? `HTTP ${res.status}`}`);
+    return body;
+  };
+  const usage = await call('history-snapshot');
+  const search = await call('search-history-snapshot');
+  historyCache.clear();
+  return `Captured ${usage.captured?.length ?? 0} day(s) of usage for ${usage.groups ?? 0} group(s), and ${search.days ?? 0} day(s) of Search usage from ${search.jobs ?? 0} job(s)${search.truncated ? ' (job list was cut short)' : ''}.`;
 }
 
 /**
@@ -865,25 +934,24 @@ export async function fetchCostCenters(): Promise<CostCenter[]> {
       body: JSON.stringify({ prefix: 'cost-centers/' }),
     });
 
-    console.log('Cost center keys found:', keys);
-
+    // Read in small parallel batches (one request per cost center) instead of one at a time. Order is preserved.
     const costCenters: CostCenter[] = [];
-    for (const key of keys || []) {
-      try {
-        const cc = await kvGet<CostCenter>(key);
-        if (cc && typeof cc === 'object' && cc.id && cc.name) {
-          costCenters.push({
-            ...cc,
-            groupIds: Array.isArray(cc.groupIds) ? cc.groupIds : [],
-          });
-        } else {
-          console.warn(`Invalid cost center data at ${key}:`, cc);
+    const all = keys || [];
+    for (let i = 0; i < all.length; i += 8) {
+      const batch = await Promise.all(all.slice(i, i + 8).map(async key => {
+        try {
+          return await kvGet<CostCenter>(key);
+        } catch (err) {
+          console.error(`Failed to fetch cost center ${key}:`, err);
+          return undefined;
         }
-      } catch (err) {
-        console.error(`Failed to fetch cost center ${key}:`, err);
+      }));
+      for (const cc of batch) {
+        if (cc && typeof cc === 'object' && cc.id && cc.name) {
+          costCenters.push({ ...cc, groupIds: Array.isArray(cc.groupIds) ? cc.groupIds : [] });
+        }
       }
     }
-    console.log('Loaded cost centers:', costCenters);
     setIssue('cost-centers', null);
     return costCenters;
   } catch (err) {
@@ -893,12 +961,61 @@ export async function fetchCostCenters(): Promise<CostCenter[]> {
   }
 }
 
+export interface AuditEntry {
+  at: number;
+  by: string;
+  action: 'create' | 'update' | 'delete' | 'reset';
+  id?: string;
+  name?: string;
+}
+
+const AUDIT_KEY = 'audit/cost-centers';
+const AUDIT_MAX = 200;
+
+async function currentUserName(): Promise<string> {
+  const user = await getCriblUser();
+  return user?.username ?? user?.email ?? 'unknown';
+}
+
+/** Best-effort change log (newest first, capped). A failure here never blocks the change itself. */
+async function recordAudit(entry: Omit<AuditEntry, 'at' | 'by'>): Promise<void> {
+  try {
+    const log = (await kvGet<AuditEntry[]>(AUDIT_KEY).catch(() => undefined)) ?? [];
+    await kvPut(AUDIT_KEY, [{ ...entry, at: Date.now(), by: await currentUserName() }, ...log].slice(0, AUDIT_MAX));
+  } catch (err) {
+    console.error('Could not record the change log entry:', err);
+  }
+}
+
+export async function fetchAuditLog(): Promise<AuditEntry[]> {
+  if (isDemoMode()) return [];
+  return (await kvGet<AuditEntry[]>(AUDIT_KEY).catch(() => undefined)) ?? [];
+}
+
+export async function recordResetAudit(): Promise<void> {
+  await recordAudit({ action: 'reset' });
+}
+
 export async function saveCostCenter(costCenter: CostCenter): Promise<void> {
   if (isDemoMode()) return demoSaveCostCenter(costCenter);
-  await kvPut(`cost-centers/${costCenter.id}`, costCenter);
+  const key = `cost-centers/${costCenter.id}`;
+  const [by, existing] = await Promise.all([currentUserName(), kvGet<CostCenter>(key).catch(() => undefined)]);
+  await kvPut(key, stampCostCenter(costCenter, existing, by, Date.now()));
+  await recordAudit({ action: existing ? 'update' : 'create', id: costCenter.id, name: costCenter.name });
 }
 
 export async function deleteCostCenter(id: string): Promise<void> {
   if (isDemoMode()) return demoDeleteCostCenter(id);
+  const existing = await kvGet<CostCenter>(`cost-centers/${id}`).catch(() => undefined);
   await kvDelete(`cost-centers/${id}`);
+  await recordAudit({ action: 'delete', id, name: existing?.name });
+}
+
+/** Delete everything saved under `history/` and `history-search/` (used by Reset app). */
+export async function deleteSavedHistory(): Promise<void> {
+  for (const prefix of ['history/', 'history-search/']) {
+    const keys = (await apiFetch<string[]>('/kvstore/keys', { method: 'POST', body: JSON.stringify({ prefix }) })) ?? [];
+    await Promise.all(keys.map(key => kvDelete(key)));
+  }
+  historyCache.clear();
 }

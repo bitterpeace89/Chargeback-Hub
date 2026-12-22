@@ -51,28 +51,32 @@ function useAsync<T>(asyncFn: () => Promise<T>, deps: unknown[] = [], enabled = 
   return { data: settled?.data ?? null, loading: !current, error: current ? settled.error : null, refetch };
 }
 
+export function useAuditLog() {
+  return useAsync(() => api.fetchAuditLog(), []);
+}
+
 export function useHistoryStatus() {
   return useAsync(() => api.fetchHistoryStatus(), []);
 }
 
-export function useWorkerGroups(): UseAsyncResult<ConfigGroup[]> {
-  return useAsync(() => api.fetchWorkerGroups(), []);
+export function useWorkerGroups(enabled = true): UseAsyncResult<ConfigGroup[]> {
+  return useAsync(() => api.fetchWorkerGroups(), [], enabled);
 }
 
-export function useEdgeFleets(): UseAsyncResult<ConfigGroup[]> {
-  return useAsync(() => api.fetchEdgeFleets(), []);
+export function useEdgeFleets(enabled = true): UseAsyncResult<ConfigGroup[]> {
+  return useAsync(() => api.fetchEdgeFleets(), [], enabled);
 }
 
-export function useSearchUsageGroups(): UseAsyncResult<SearchUsageGroup[]> {
-  return useAsync(() => api.fetchSearchUsageGroups(), []);
+export function useSearchUsageGroups(enabled = true): UseAsyncResult<SearchUsageGroup[]> {
+  return useAsync(() => api.fetchSearchUsageGroups(), [], enabled);
 }
 
-export function useTeams(): UseAsyncResult<Team[]> {
-  return useAsync(() => api.fetchTeams(), []);
+export function useTeams(enabled = true): UseAsyncResult<Team[]> {
+  return useAsync(() => api.fetchTeams(), [], enabled);
 }
 
-export function useUsers(): UseAsyncResult<User[]> {
-  return useAsync(() => api.fetchUsers(), []);
+export function useUsers(enabled = true): UseAsyncResult<User[]> {
+  return useAsync(() => api.fetchUsers(), [], enabled);
 }
 
 export function useCostCenters(): UseAsyncResult<CostCenter[]> & {
@@ -123,9 +127,9 @@ export function useCostCenters(): UseAsyncResult<CostCenter[]> & {
   };
 }
 
-export function useSources(groups: ConfigGroup[]): UseAsyncResult<Source[]> {
+export function useSources(groups: ConfigGroup[], enabled = true): UseAsyncResult<Source[]> {
   const groupKey = groups.map(g => g.id).sort().join(',');
-  const result = useAsync(() => api.fetchAllSources(groups), [groupKey], groups.length > 0);
+  const result = useAsync(() => api.fetchAllSources(groups), [groupKey], enabled && groups.length > 0);
 
   if (groups.length === 0) {
     return { data: [], loading: false, error: null, refetch: result.refetch };
@@ -133,19 +137,20 @@ export function useSources(groups: ConfigGroup[]): UseAsyncResult<Source[]> {
   return result;
 }
 
-export function useAllGroups(): UseAsyncResult<ConfigGroup[]> {
+export function useAllGroups(enabled = true): UseAsyncResult<ConfigGroup[]> {
   return useAsync(
     () => Promise.all([api.fetchWorkerGroups(), api.fetchEdgeFleets()]).then(([workers, edges]) => [...workers, ...edges]),
     [],
+    enabled,
   );
 }
 
-export function useSourceMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): UseAsyncResult<SourceMetrics[]> {
+export function useSourceMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number, enabled = true): UseAsyncResult<SourceMetrics[]> {
   const groupKey = groups.filter(g => g.product === 'stream').map(g => g.id).sort().join(',');
   const result = useAsync(
     () => api.fetchAllSourceMetrics(groups, startTime, endTime),
     [groupKey, startTime, endTime],
-    groups.length > 0,
+    enabled && groups.length > 0,
   );
 
   if (groups.length === 0) {
@@ -154,12 +159,12 @@ export function useSourceMetrics(groups: ConfigGroup[], startTime?: number, endT
   return result;
 }
 
-export function useGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): UseAsyncResult<GroupMetrics[]> {
+export function useGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number, enabled = true): UseAsyncResult<GroupMetrics[]> {
   const groupKey = groups.map(g => g.id).sort().join(',');
   const result = useAsync(
     () => api.fetchAllGroupMetrics(groups, startTime, endTime),
     [groupKey, startTime, endTime],
-    groups.length > 0,
+    enabled && groups.length > 0,
   );
 
   if (groups.length === 0) {
@@ -168,20 +173,20 @@ export function useGroupMetrics(groups: ConfigGroup[], startTime?: number, endTi
   return result;
 }
 
-export function useSearchJobs(startTime?: number, endTime?: number): UseAsyncResult<SearchJob[]> {
-  return useAsync(() => api.fetchSearchJobs(startTime, endTime), [startTime, endTime]);
+export function useSearchJobs(startTime?: number, endTime?: number, enabled = true, tab: 'search-usage' | 'summary' = 'search-usage'): UseAsyncResult<SearchJob[]> {
+  return useAsync(() => api.fetchSearchJobs(startTime, endTime, 500, tab), [startTime, endTime, tab], enabled);
 }
 
-export function useDatasets(): UseAsyncResult<SearchDataset[]> {
-  return useAsync(() => api.fetchDatasets(), []);
+export function useDatasets(enabled = true): UseAsyncResult<SearchDataset[]> {
+  return useAsync(() => api.fetchDatasets(), [], enabled);
 }
 
-export function useDatasetUsage(datasets: SearchDataset[], startTime?: number, endTime?: number): UseAsyncResult<DatasetUsageStats[]> {
+export function useDatasetUsage(datasets: SearchDataset[], startTime?: number, endTime?: number, enabled = true): UseAsyncResult<DatasetUsageStats[]> {
   const datasetKey = datasets.map(d => d.id).sort().join(',');
   const result = useAsync(
     () => api.fetchAllDatasetUsageStats(datasets, startTime, endTime),
     [datasetKey, startTime, endTime],
-    datasets.length > 0,
+    enabled && datasets.length > 0,
   );
 
   if (datasets.length === 0) {

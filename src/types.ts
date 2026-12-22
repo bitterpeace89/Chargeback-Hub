@@ -67,6 +67,11 @@ export interface CostCenter {
   teamIds?: string[];
   userIds?: string[];
   searchUserIds?: string[];
+  /** Who created / last changed this cost center, and when (epoch ms). Set automatically on save. */
+  createdBy?: string;
+  createdAt?: number;
+  updatedBy?: string;
+  updatedAt?: number;
 }
 
 export interface SearchUser {
@@ -97,6 +102,8 @@ export interface SearchJob {
   /** Real per-job CPU time reported by Cribl Search once the job finalizes. */
   cpuMetrics?: { totalCPUSeconds?: number; billableCPUSeconds?: number; totalExecCPUSeconds?: number };
   totalBytesScanned?: number;
+  /** Set on rows rebuilt from saved history: how many jobs this row stands for (default 1). */
+  jobCount?: number;
 }
 
 /** A Search Dataset, from GET /search/datasets. `id` doubles as the display name in Cribl's model. */

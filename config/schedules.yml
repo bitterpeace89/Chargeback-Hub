@@ -10,3 +10,9 @@ billing-token-refresh:
 history-snapshot:
   endpoint: history-snapshot
   cronSchedule: '23 */6 * * *'
+
+# Saves daily per-user Search usage. Offset from history-snapshot so the two never share a minute
+# (backend API callbacks are limited per minute).
+search-history-snapshot:
+  endpoint: search-history-snapshot
+  cronSchedule: '41 */6 * * *'

@@ -32,13 +32,6 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
     }
   };
 
-  const historyLine = !history
-    ? 'Saved history status is unavailable.'
-    : history.days > 0
-      ? `${history.days} day(s) saved, ${history.earliest} to ${history.latest}.`
-      : 'No history saved yet.';
-  const lastRun = history?.meta?.lastRun ? ` Last capture: ${new Date(history.meta.lastRun).toLocaleString()}${history.meta.error ? ` (failed: ${history.meta.error})` : ''}.` : ' It has not run yet.';
-
   const [searching, setSearching] = useState(false);
   const runSearch = async () => {
     setSearching(true);
@@ -58,6 +51,11 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
     }
   };
 
+  const describe = (days: number, earliest?: string, latest?: string) => (days > 0 ? `${days} day(s) saved, ${earliest} to ${latest}.` : 'nothing saved yet.');
+  const fmtRun = (run?: { lastRun: number; error?: string }) => (run?.lastRun ? ` Last capture ${new Date(run.lastRun).toLocaleString()}${run.error ? ` (failed: ${run.error})` : ''}.` : ' Has not run yet.');
+  const usageLine = history ? `Group usage: ${describe(history.days, history.earliest, history.latest)}${fmtRun(history.meta)}` : 'Saved history status is unavailable.';
+  const searchLine = history ? `Search usage per user: ${describe(history.search.days, history.search.earliest, history.search.latest)}${fmtRun(history.search.meta)}${history.search.meta?.truncated ? ' The job list was cut short.' : ''}` : '';
+
   return (
     <Card style={{ marginTop: '16px' }}>
       <Card.Header>
@@ -70,8 +68,10 @@ export function MetricsDiagnostics({ workerGroups, edgeFleets, startTime, endTim
         </Text>
         <div style={{ margin: '12px 0' }}>
           <Text variant="body-sm-normal">
-            Saved history (up to 1 year of daily Worker Group and Edge Fleet totals, used when a time range goes back further than Cribl's metrics store): {historyLine}{lastRun}
+            Saved history (up to 1 year, used when a time range goes back further than Cribl keeps data):
           </Text>
+          <div><Text variant="body-sm-normal">{usageLine}</Text></div>
+          <div><Text variant="body-sm-normal">{searchLine}</Text></div>
           <div style={{ marginTop: '8px' }}>
             <Button variant="secondary" disabled={capturing} onClick={capture}>
               {capturing ? 'Capturing…' : 'Capture history now'}

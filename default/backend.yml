@@ -19,3 +19,10 @@ endpoints:
       usage history outlives the metrics store's retention"
     timeout: 60
     memory: 128
+
+  - name: search-history-snapshot
+    script: backend/searchHistorySnapshot.js
+    description: "Saves daily per-user Search usage (jobs, CPU seconds, bytes
+      scanned) for up to one year"
+    timeout: 120
+    memory: 256

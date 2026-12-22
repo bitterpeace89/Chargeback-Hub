@@ -1,5 +1,4 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { csvCell } from './lib/csv';
 
 interface ExportColumn {
   key: string;
@@ -23,12 +22,9 @@ function getCellValue(col: ExportColumn, row: Record<string, unknown>): string {
 }
 
 export function exportCSV({ filename, columns, rows }: ExportOptions): void {
-  const header = columns.map(c => `"${c.label}"`).join(',');
+  const header = columns.map(c => csvCell(c.label)).join(',');
   const body = rows.map(row =>
-    columns.map(col => {
-      const val = getCellValue(col, row);
-      return `"${val.replace(/"/g, '""')}"`;
-    }).join(',')
+    columns.map(col => csvCell(getCellValue(col, row))).join(',')
   );
 
   const csv = [header, ...body].join('\n');
@@ -36,7 +32,9 @@ export function exportCSV({ filename, columns, rows }: ExportOptions): void {
   downloadBlob(blob, `${filename}.csv`);
 }
 
-export function exportPDF({ filename, title, columns, rows, subtitle }: ExportOptions): void {
+export async function exportPDF({ filename, title, columns, rows, subtitle }: ExportOptions): Promise<void> {
+  // Loaded on demand: the PDF libraries are large and only needed when someone exports.
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
   const doc = new jsPDF({ orientation: 'landscape' });
 
   doc.setFontSize(16);

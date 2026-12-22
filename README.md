@@ -35,13 +35,13 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-**Latest version: 1.0.20**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.20/Chargeback_Hub-1.0.20.tgz
+**Latest version: 1.0.21**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.21/Chargeback_Hub-1.0.21.tgz
 Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
 
 ### Install from Git (recommended — upgrades don't need a new link)
 1. In Cribl, go to Apps and choose the import from Git option.
-2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.20`.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.21`.
 3. Review the app details and complete installation.
 4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
@@ -119,6 +119,8 @@ If you never configure a Billing API credential, the app makes no external calls
 ## Data And Storage
 
 * Usage history: Cribl's metrics store keeps only a short window (about a week in the environments checked), so a scheduled backend endpoint (`history-snapshot`, every 6 hours, or **Capture history now** under Setup > Troubleshooting) saves daily in/out bytes and events per Worker Group and Edge Fleet into KV keys `history/YYYY-MM`. Nothing else is saved (no sources, hostnames or users), and anything older than 1 year is deleted. Time ranges longer than the live store add the saved days, and the app shows a notice saying how far back data actually goes. History starts when the app is installed or upgraded to this version, and only covers what the metrics store still holds at that point.
+* Search usage history: a second scheduled endpoint (`search-history-snapshot`, every 6 hours, also run by **Capture history now**) reads the Search job list and saves, per user per day, the number of jobs, CPU seconds and bytes scanned into KV keys `history-search/YYYY-MM`. User ids and display names (usually emails) are stored because per-user usage is what gets charged back; query text, datasets and results are not. Days are final one day after they end, and entries older than 1 year are deleted. **Reset app** clears all saved history.
+* Cost center change log: every cost center records who created and last changed it, and the last 200 changes (create/update/delete/reset, user name and cost center name) are kept in KV key `audit/cost-centers` and listed under Setup > Recent cost center changes. **Reset app** keeps this log.
 * Cost centers: KV keys under `cost-centers/<id>`, shared app-wide.
 * Billing settings (data source, Organization IDs, credit rate, Workspace rules): KV key `billing/config`, shared app-wide.
 * Billing API credential and bearer token: encrypted KV keys (`billingClientBasic[Staging]`, `billingToken[Staging]`), write-only from the browser — only the backend `billing-token` endpoint (refreshed every 12 hours, and on demand) and the platform proxy can read them.
@@ -131,9 +133,11 @@ This app is intended for internal use. Contact: Adam Perry.
 
 ## Known Limitations
 
-* Saved history covers Worker Group and Edge Fleet totals only; per-source and Search user figures still come from live data. Saved history uses whole UTC days, so a range edge that falls mid-day can omit that partial day.
+* Saved history covers Worker Group / Edge Fleet totals and per-user Search usage; per-source figures still come from live data. Saved history uses whole UTC days, so a range edge that falls mid-day uses live data for that partial day. Search history starts when this version is installed and can only capture jobs Cribl still lists at that point.
+* The app reads at most 3,000 Search jobs per time range live (6 pages of 500); beyond that it says so, and days already saved are used instead.
 * The Search Usage "By Dataset" view and the Summary tab's byte/event figures are illustrative pending real usage-metrics wiring (`/system/metrics/query`) — see code comments for the exact gaps.
 * Credit billing requires a Cribl.Cloud organization with billing enabled; free-tier organizations report zero credits.
+* Cost centers, billing settings and the billing credential are shared app-wide, and anyone the app is shared with can change them or use **Reset app**. The app has no per-user permissions or audit trail, so share it only with people you trust to manage chargeback data. Changes to cost centers are listed under Setup.
 * Edge node counts are not yet broken out per cost center. The Edge Fleets "Nodes" column comes from the nodes API; when that returns nothing, from the edge node summary filtered per fleet (used only if the per-fleet counts add up to the overall total); otherwise it shows "—". Use Setup > Troubleshooting diagnostics to see what your environment reports.
 
 ## Troubleshooting
@@ -166,6 +170,7 @@ npm run package
 
 * Source lives in `src/` (frontend) and `backend/` (the `billing-token` endpoint).
 * Shared billing/credit-allocation logic lives in `src/lib/chargeback/` and `src/lib/billing/`; it's covered by `vitest` unit tests (`npm test`).
+* Releases: publish the tarball's SHA-256 (`shasum -a 256 build/Chargeback_Hub-X.Y.Z.tgz`) in the release notes so installs can be verified, and install from a release tag rather than `main`.
 * `npm run build` runs `apps build`, which bundles the backend endpoint into one file before packaging.
 * For local development against the real Billing API outside Cribl, copy `.env.example` to `.env.local` and fill in a Cribl.Cloud API Credential; see `vite.config.ts`.
 
