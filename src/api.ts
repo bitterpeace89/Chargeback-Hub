@@ -1,0 +1,423 @@
+import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
+import { getCriblApiUrl } from './lib/env';
+
+const API_URL = () => getCriblApiUrl() || '/api/v1';
+
+async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+  const url = `${API_URL()}${path}`;
+  console.log(`API ${options?.method || 'GET'}: ${url}`);
+
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...options?.headers,
+    },
+  });
+
+  console.log(`API Response: ${response.status} ${response.statusText}`);
+
+  if (!response.ok) {
+    let errorMsg = `API error: ${response.status} ${response.statusText}`;
+    try {
+      const errorText = await response.text();
+      console.error(`API Error body:`, errorText);
+      errorMsg += ` - ${errorText}`;
+    } catch {
+      // ignore
+    }
+    throw new Error(errorMsg);
+  }
+
+  if (options?.method === 'PUT' || options?.method === 'DELETE') {
+    return undefined as T;
+  }
+
+  try {
+    const text = await response.text();
+    console.log('API Response raw text:', text);
+
+    if (!text) {
+      return undefined as T;
+    }
+
+    const data = JSON.parse(text);
+    console.log('API Response parsed data:', data);
+    return data;
+  } catch (err) {
+    console.error('API Response parse error:', err);
+    return undefined as T;
+  }
+}
+
+async function kvGet<T>(key: string): Promise<T | undefined> {
+  const url = `${API_URL()}/kvstore/${key}`;
+  console.log(`KV GET: ${url}`);
+  const response = await fetch(url, { cache: 'no-store' });
+  console.log(`KV Response: ${response.status}`);
+  if (!response.ok) throw new Error(`KV error: ${response.status}`);
+  const text = await response.text();
+  console.log('KV raw text:', text);
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    console.warn('KV value not JSON, raw:', text);
+    return undefined;
+  }
+}
+
+async function kvPut(key: string, value: unknown): Promise<void> {
+  const url = `${API_URL()}/kvstore/${key}`;
+  const body = JSON.stringify(value);
+  console.log(`KV PUT: ${url}`, body);
+  const response = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'text/plain' },
+    body,
+  });
+  console.log(`KV PUT Response: ${response.status}`);
+  if (!response.ok) throw new Error(`KV PUT error: ${response.status}`);
+}
+
+async function kvDelete(key: string): Promise<void> {
+  const url = `${API_URL()}/kvstore/${key}`;
+  const response = await fetch(url, { method: 'DELETE' });
+  if (!response.ok) throw new Error(`KV DELETE error: ${response.status}`);
+}
+
+/** The config group backing Cribl Search's query execution — not a real Worker Group. Its own
+ *  usage belongs on the Search Usage tab (see fetchSearchUsageGroups), not in byte/event throughput views. */
+export const SEARCH_GROUP_ID = 'default_search';
+
+export async function fetchWorkerGroups(): Promise<ConfigGroup[]> {
+  const result = await apiFetch<{ items: ConfigGroup[] }>('/products/stream/groups');
+  return result.items
+    .filter(g => g.id !== SEARCH_GROUP_ID)
+    .map(g => ({ ...g, product: 'stream' as const }));
+}
+
+async function fetchEdgeNodeCounts(): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  try {
+    const result = await apiFetch<{ items: Array<{ group: string }> }>('/products/edge/workers');
+    for (const node of result.items) {
+      counts[node.group] = (counts[node.group] || 0) + 1;
+    }
+  } catch (err) {
+    console.error('Failed to fetch edge node counts:', err);
+  }
+  return counts;
+}
+
+export async function fetchEdgeFleets(): Promise<ConfigGroup[]> {
+  const [result, nodeCounts] = await Promise.all([
+    apiFetch<{ items: Array<ConfigGroup & { parent?: string }> }>('/products/edge/groups'),
+    fetchEdgeNodeCounts(),
+  ]);
+  return result.items.map(g => {
+    const hasParent = !!(g.parent || g.id.includes(':'));
+    const parentId = g.parent || (g.id.includes(':') ? g.id.split(':')[0] : undefined);
+    return {
+      ...g,
+      product: 'edge' as const,
+      isFleet: true,
+      isSubfleet: hasParent,
+      parentId,
+      nodeCount: nodeCounts[g.id] ?? 0,
+    };
+  });
+}
+
+export async function fetchSourcesForGroup(groupId: string, groupName: string, product: 'stream' | 'edge'): Promise<Source[]> {
+  const result = await apiFetch<{ items: Array<{ id: string; type?: string; description?: string; disabled?: boolean }> }>(`/m/${groupId}/system/inputs`);
+  return (result.items || []).map(s => ({
+    id: `${groupId}:${s.id}`,
+    groupId,
+    groupName,
+    type: s.type || 'unknown',
+    description: s.description,
+    disabled: s.disabled,
+    product,
+  }));
+}
+
+export async function fetchAllSources(groups: ConfigGroup[]): Promise<Source[]> {
+  const streamGroups = groups.filter(g => g.product === 'stream');
+  const results = await Promise.allSettled(
+    streamGroups.map(g => fetchSourcesForGroup(g.id, g.name || g.id, 'stream'))
+  );
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failures.length > 0) {
+    console.error(`Failed to fetch sources for ${failures.length}/${streamGroups.length} group(s):`, failures.map(f => f.reason));
+  }
+  if (streamGroups.length > 0 && failures.length === streamGroups.length) {
+    const reason = failures[0].reason;
+    throw reason instanceof Error ? reason : new Error('Failed to fetch sources for all groups');
+  }
+  return results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+}
+
+export async function fetchTeams(): Promise<Team[]> {
+  try {
+    const result = await apiFetch<{ items: Array<{ id: string; name: string; description?: string; roles?: string[] }> }>('/system/teams');
+    return (result.items || []).map(t => ({
+      id: t.id,
+      name: t.name,
+      description: t.description,
+      roles: t.roles,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchTeamUsers(teamId: string): Promise<string[]> {
+  try {
+    const result = await apiFetch<{ items: string[] }>(`/system/teams/${teamId}/users`);
+    return result.items || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchUsers(): Promise<User[]> {
+  try {
+    const result = await apiFetch<{ items: Array<{ id: string; username: string; email?: string; first?: string; last?: string; disabled?: boolean }> }>('/system/users');
+    return (result.items || []).map(u => ({
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      firstName: u.first,
+      lastName: u.last,
+      disabled: u.disabled,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchSearchUsageGroups(): Promise<SearchUsageGroup[]> {
+  try {
+    const result = await apiFetch<{ items: SearchUsageGroup[] }>(`/m/${SEARCH_GROUP_ID}/search/usage-groups`);
+    return result.items || [];
+  } catch {
+    // Search usage groups is Cribl.Cloud only - return empty array for on-prem
+    return [];
+  }
+}
+
+/** Real per-job search activity: GET /search/jobs. No CPU-seconds/cost field exists — only
+ *  timeStarted/timeCompleted (wall-clock job duration) and the owning user. */
+export async function fetchSearchJobs(startTime?: number, endTime?: number, limit = 500): Promise<SearchJob[]> {
+  try {
+    const params = new URLSearchParams({
+      output: 'short',
+      limit: String(limit),
+      ...(startTime ? { earliest: String(startTime) } : {}),
+      ...(endTime ? { latest: String(endTime) } : {}),
+    });
+    const result = await apiFetch<{ items: SearchJob[]; count?: number }>(`/search/jobs?${params}`);
+    return result.items || [];
+  } catch (err) {
+    console.error('Failed to fetch search jobs:', err);
+    return [];
+  }
+}
+
+export async function fetchDatasets(): Promise<SearchDataset[]> {
+  try {
+    const result = await apiFetch<{ items: SearchDataset[] }>('/search/datasets');
+    return result.items || [];
+  } catch (err) {
+    console.error('Failed to fetch datasets:', err);
+    return [];
+  }
+}
+
+export async function fetchDatasetUsageStats(datasetId: string, startTime?: number, endTime?: number): Promise<DatasetUsageStats> {
+  const now = endTime || Date.now();
+  const windowMs = now - (startTime || now - 7 * 24 * 60 * 60 * 1000);
+  const params = new URLSearchParams({ endTime: String(now), timeWindow: String(windowMs) });
+  const result = await apiFetch<{
+    queryCounts?: Array<{ startTime: number; counts: Array<{ type: string; count: number }> }>;
+    topUsers?: Array<{ user: string; userDisplayName?: string; queryCount: number }>;
+    lastQueryTime?: number;
+  }>(`/search/datasets/${encodeURIComponent(datasetId)}/usage-stats?${params}`);
+  const queryCount = (result.queryCounts || [])
+    .flatMap(bucket => bucket.counts)
+    .reduce((sum, c) => sum + c.count, 0);
+  return {
+    datasetId,
+    queryCount,
+    topUsers: result.topUsers || [],
+    lastQueryTime: result.lastQueryTime,
+  };
+}
+
+export async function fetchAllDatasetUsageStats(datasets: SearchDataset[], startTime?: number, endTime?: number): Promise<DatasetUsageStats[]> {
+  const results = await Promise.allSettled(
+    datasets.map(d => fetchDatasetUsageStats(d.id, startTime, endTime))
+  );
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failures.length > 0) {
+    console.error(`Failed to fetch usage stats for ${failures.length}/${datasets.length} dataset(s):`, failures.map(f => f.reason));
+  }
+  return results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
+}
+
+export interface GroupMetrics {
+  group: string;
+  inBytes: number;
+  outBytes: number;
+  inEvents: number;
+  outEvents: number;
+}
+
+export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {
+  const now = endTime || Date.now();
+  const start = startTime || (now - 24 * 60 * 60 * 1000);
+
+  const result = await apiFetch<{ results: Array<{ group?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number }> }>('/system/metrics/query', {
+    method: 'POST',
+    body: JSON.stringify({
+      where: `group=="${groupId}"`,
+      aggs: {
+        aggregations: [
+          'sum("total.in_bytes").as("total.in_bytes")',
+          'sum("total.out_bytes").as("total.out_bytes")',
+          'sum("total.in_events").as("total.in_events")',
+          'sum("total.out_events").as("total.out_events")',
+        ],
+        cumulative: true,
+        splitBys: ['group'],
+      },
+      earliest: start,
+      latest: now,
+    }),
+  });
+  // The API can return multiple rows for the same group (observed even with cumulative:true) —
+  // sum them, matching the proven-correct pattern in fetchSourceMetrics/SourcesView below.
+  return (result.results || []).reduce<GroupMetrics>((acc, item) => ({
+    group: item.group || groupId,
+    inBytes: acc.inBytes + (item['total.in_bytes'] || 0),
+    outBytes: acc.outBytes + (item['total.out_bytes'] || 0),
+    inEvents: acc.inEvents + (item['total.in_events'] || 0),
+    outEvents: acc.outEvents + (item['total.out_events'] || 0),
+  }), { group: groupId, inBytes: 0, outBytes: 0, inEvents: 0, outEvents: 0 });
+}
+
+export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[]> {
+  const results = await Promise.allSettled(
+    groups.map(g => fetchGroupMetrics(g.id, startTime, endTime))
+  );
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failures.length > 0) {
+    console.error(`Failed to fetch group metrics for ${failures.length}/${groups.length} group(s):`, failures.map(f => f.reason));
+  }
+  if (groups.length > 0 && failures.length === groups.length) {
+    const reason = failures[0].reason;
+    throw reason instanceof Error ? reason : new Error('Failed to fetch group metrics for all groups');
+  }
+  return results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
+}
+
+export interface SourceMetrics {
+  input: string;
+  group: string;
+  inBytes: number;
+  outBytes: number;
+  inEvents: number;
+  outEvents: number;
+}
+
+export async function fetchSourceMetrics(groupId: string, startTime?: number, endTime?: number): Promise<SourceMetrics[]> {
+  const now = endTime || Date.now();
+  const start = startTime || (now - 24 * 60 * 60 * 1000);
+
+  const result = await apiFetch<{ results: Array<{ input?: string; group?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number }> }>('/system/metrics/query', {
+    method: 'POST',
+    body: JSON.stringify({
+      where: `group=="${groupId}"`,
+      aggs: {
+        aggregations: [
+          'sum("total.in_bytes").as("total.in_bytes")',
+          'sum("total.out_bytes").as("total.out_bytes")',
+          'sum("total.in_events").as("total.in_events")',
+          'sum("total.out_events").as("total.out_events")',
+        ],
+        cumulative: true,
+        splitBys: ['input', 'group'],
+      },
+      earliest: start,
+      latest: now,
+    }),
+  });
+  return (result.results || [])
+    .filter(item => item.input)
+    .map(item => ({
+      input: item.input!,
+      group: item.group || groupId,
+      inBytes: item['total.in_bytes'] || 0,
+      outBytes: item['total.out_bytes'] || 0,
+      inEvents: item['total.in_events'] || 0,
+      outEvents: item['total.out_events'] || 0,
+    }));
+}
+
+export async function fetchAllSourceMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<SourceMetrics[]> {
+  const streamGroups = groups.filter(g => g.product === 'stream');
+  const results = await Promise.allSettled(
+    streamGroups.map(g => fetchSourceMetrics(g.id, startTime, endTime))
+  );
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failures.length > 0) {
+    console.error(`Failed to fetch source metrics for ${failures.length}/${streamGroups.length} group(s):`, failures.map(f => f.reason));
+  }
+  if (streamGroups.length > 0 && failures.length === streamGroups.length) {
+    const reason = failures[0].reason;
+    throw reason instanceof Error ? reason : new Error('Failed to fetch source metrics for all groups');
+  }
+  return results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+}
+
+export async function fetchCostCenters(): Promise<CostCenter[]> {
+  try {
+    const keys = await apiFetch<string[]>('/kvstore/keys', {
+      method: 'POST',
+      body: JSON.stringify({ prefix: 'cost-centers/' }),
+    });
+
+    console.log('Cost center keys found:', keys);
+
+    const costCenters: CostCenter[] = [];
+    for (const key of keys || []) {
+      try {
+        const cc = await kvGet<CostCenter>(key);
+        if (cc && typeof cc === 'object' && cc.id && cc.name) {
+          costCenters.push({
+            ...cc,
+            groupIds: Array.isArray(cc.groupIds) ? cc.groupIds : [],
+          });
+        } else {
+          console.warn(`Invalid cost center data at ${key}:`, cc);
+        }
+      } catch (err) {
+        console.error(`Failed to fetch cost center ${key}:`, err);
+      }
+    }
+    console.log('Loaded cost centers:', costCenters);
+    return costCenters;
+  } catch (err) {
+    console.error('Failed to fetch cost centers:', err);
+    return [];
+  }
+}
+
+export async function saveCostCenter(costCenter: CostCenter): Promise<void> {
+  await kvPut(`cost-centers/${costCenter.id}`, costCenter);
+}
+
+export async function deleteCostCenter(id: string): Promise<void> {
+  await kvDelete(`cost-centers/${id}`);
+}

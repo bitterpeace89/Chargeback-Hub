@@ -1,0 +1,63 @@
+# Product API access for Chargeback Groups app
+# Declares Cribl product API paths the app needs to access
+
+policies:
+  # Worker Groups and Edge Fleets
+  - object: '/products/stream/groups'
+    actions: ['GET']
+  - object: '/products/stream/groups/*'
+    actions: ['GET']
+  - object: '/products/edge/groups'
+    actions: ['GET']
+  - object: '/products/edge/groups/*'
+    actions: ['GET']
+  - object: '/products/edge/workers'
+    actions: ['GET']
+
+  # Sources (inputs) per group
+  - object: '/m/*/system/inputs'
+    actions: ['GET']
+  - object: '/m/*/system/inputs/*'
+    actions: ['GET']
+
+  # Teams and Users
+  - object: '/system/teams'
+    actions: ['GET']
+  - object: '/system/teams/*'
+    actions: ['GET']
+  - object: '/system/teams/*/users'
+    actions: ['GET']
+  - object: '/system/users'
+    actions: ['GET']
+  - object: '/system/users/*'
+    actions: ['GET']
+
+  # System metrics for usage data
+  - object: '/system/metrics/query'
+    actions: ['POST']
+
+  # Search usage groups (Cribl.Cloud only)
+  - object: '/search/usage-groups'
+    actions: ['GET']
+  - object: '/search/usage-groups/*'
+    actions: ['GET']
+  - object: '/m/default_search/search/usage-groups'
+    actions: ['GET']
+  - object: '/m/default_search/search/usage-groups/*'
+    actions: ['GET']
+
+  # Dataset usage stats
+  - object: '/search/datasets'
+    actions: ['GET']
+  - object: '/search/datasets/*'
+    actions: ['GET']
+  - object: '/search/datasets/*/usage-stats'
+    actions: ['GET']
+  - object: '/m/default_search/search/datasets'
+    actions: ['GET']
+  - object: '/m/default_search/search/datasets/*'
+    actions: ['GET']
+
+  # Search jobs (for real per-user search activity on the Search Usage tab)
+  - object: '/search/jobs'
+    actions: ['GET']

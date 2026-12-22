@@ -1,0 +1,209 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: token('color.background.application');
+  color: token('color.foreground.default');
+}
+
+/* Dashboard layout */
+.dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.lg');
+  padding: token('spacing.xl');
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+/* Hero section - Cribl Search style: dark surface + brand teal accent */
+.hero-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: token('spacing.xl') token('spacing.2xl');
+  border-radius: token('radius.xl');
+  background: token('color.background.surface');
+  border: 1px solid token('color.border.neutral.default');
+  gap: token('spacing.xl');
+  position: relative;
+  overflow: hidden;
+}
+
+.hero-section::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: token('color.background.brand.solid.default');
+}
+
+.hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.sm');
+  max-width: 540px;
+}
+
+.hero-title {
+  font-size: 28px;
+  font-weight: 600;
+  color: token('color.foreground.default');
+  line-height: 1.2;
+}
+
+.hero-illustration {
+  flex-shrink: 0;
+  color: token('color.foreground.brand.default');
+}
+
+.tab-content {
+  margin-top: token('spacing.sm');
+}
+
+/* Usage table container */
+.usage-table-container {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.md');
+}
+
+/* Cost Center Summary */
+.cost-center-summary {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.lg');
+}
+
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: token('spacing.md');
+}
+
+.kpi-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: token('color.foreground.subtle');
+  margin-bottom: token('spacing.xs');
+}
+
+.kpi-value {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: token('color.foreground.default');
+  font-variant-numeric: tabular-nums;
+}
+
+/* Search Usage */
+.search-usage-view {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.lg');
+}
+
+/* Cost Center Manager */
+.cost-center-manager {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.lg');
+}
+
+.cc-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: token('spacing.2xl');
+}
+
+.cc-create-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: token('spacing.md');
+}
+
+.cc-list {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.md');
+}
+
+.cc-card-actions {
+  display: flex;
+  gap: token('spacing.xs');
+}
+
+.cc-edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.md');
+}
+
+.cc-edit-actions {
+  display: flex;
+  gap: token('spacing.xs');
+}
+
+.cc-group-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: token('spacing.xs');
+  margin-top: token('spacing.xs');
+}
+
+.cc-group-picker {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.sm');
+}
+
+.cc-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.xs');
+  max-height: 300px;
+  overflow-y: auto;
+  padding: token('spacing.sm');
+  border: 1px solid token('color.border.neutral.default');
+  border-radius: token('radius.xl');
+  background: token('color.background.surface');
+}
+
+.cc-group-row {
+  display: flex;
+  align-items: center;
+  gap: token('spacing.sm');
+  padding: token('spacing.xs') token('spacing.sm');
+  border-radius: token('radius.md');
+  transition: background-color 0.1s ease;
+}
+
+.cc-group-row:hover {
+  background-color: token('color.background.neutral.subtle');
+}
+
+/* Export buttons */
+.export-buttons {
+  display: flex;
+  gap: token('spacing.xs');
+}
+
+/* Sources view */
+.sources-view {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.lg');
+}
+
