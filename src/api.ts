@@ -1,6 +1,7 @@
 import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
 import { getCriblApiUrl } from './lib/env';
 import { errorMessage, setIssue } from './lib/diagnostics';
+import { groupsWithIdenticalTotals, rowsForGroup } from './lib/metricsRows';
 import {
   isDemoMode, demoWorkerGroups, demoEdgeFleets, demoSources, demoTeams, demoUsers, demoSearchUsageGroups,
   demoSearchJobs, demoDatasets, demoDatasetUsage, demoGroupMetrics, demoSourceMetrics,
@@ -394,7 +395,7 @@ export async function fetchGroupMetrics(groupId: string, startTime?: number, end
   });
   // The API can return multiple rows for the same group (observed even with cumulative:true) —
   // sum them, matching the proven-correct pattern in fetchSourceMetrics/SourcesView below.
-  return toGroupMetrics(groupId, result?.results || []);
+  return toGroupMetrics(groupId, rowsForGroup(groupId, result?.results || []));
 }
 
 export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[]> {
@@ -413,6 +414,11 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   }
   const metrics = results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
   if (failures.length === 0) {
+    const identical = groupsWithIdenticalTotals(metrics);
+    if (identical.length > 0) {
+      setIssue(issueKey, `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. The metrics API may not be separating data by group, so these numbers may be inaccurate.`);
+      return metrics;
+    }
     const anyTraffic = metrics.some(m => m.inBytes || m.outBytes || m.inEvents || m.outEvents);
     const totalRows = metrics.reduce((sum, m) => sum + (m.rowCount ?? 0), 0);
     if (groups.length > 0 && totalRows === 0) {
@@ -464,7 +470,7 @@ export async function fetchSourceMetrics(groupId: string, startTime?: number, en
       latest: now,
     }),
   });
-  return (result.results || [])
+  return rowsForGroup(groupId, result.results || [])
     .filter(item => item.input)
     .map(item => ({
       input: item.input!,
