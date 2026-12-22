@@ -4,3 +4,9 @@
 billing-token-refresh:
   endpoint: billing-token
   cronSchedule: '17 */12 * * *'
+
+# Saves daily usage totals. The metrics store keeps only a short window, so this builds the longer
+# history (up to one year). Every 6 hours keeps today's total fresh and finalizes each day soon after it ends.
+history-snapshot:
+  endpoint: history-snapshot
+  cronSchedule: '23 */6 * * *'

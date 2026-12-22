@@ -51,6 +51,10 @@ function useAsync<T>(asyncFn: () => Promise<T>, deps: unknown[] = [], enabled = 
   return { data: settled?.data ?? null, loading: !current, error: current ? settled.error : null, refetch };
 }
 
+export function useHistoryStatus() {
+  return useAsync(() => api.fetchHistoryStatus(), []);
+}
+
 export function useWorkerGroups(): UseAsyncResult<ConfigGroup[]> {
   return useAsync(() => api.fetchWorkerGroups(), []);
 }

@@ -67,3 +67,13 @@ policies:
     actions: ['GET']
   - object: '/m/default_search/search/datasets/*/usage-stats'
     actions: ['GET']
+
+  # Insights (retention and longer-history probes, read-only)
+  - object: '/system-insights/ttl'
+    actions: ['GET']
+  - object: '/system-insights/metrics'
+    actions: ['GET']
+  - object: '/system/settings/insights'
+    actions: ['GET']
+  - object: '/insights/metrics/query'
+    actions: ['POST']

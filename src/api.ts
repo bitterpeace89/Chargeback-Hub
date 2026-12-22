@@ -3,6 +3,7 @@ import { getCriblApiUrl } from './lib/env';
 import { errorMessage, setIssue } from './lib/diagnostics';
 import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup } from './lib/metricsRows';
 import { formatBytes, formatNumber } from './utils';
+import { DAY_MS, dayStartMs, earliestSavedDay, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
 import {
   isDemoMode, demoWorkerGroups, demoEdgeFleets, demoSources, demoTeams, demoUsers, demoSearchUsageGroups,
   demoSearchJobs, demoDatasets, demoDatasetUsage, demoGroupMetrics, demoSourceMetrics,
@@ -408,6 +409,70 @@ async function noteMetricsHistory(key: string, startTime: number | undefined, ta
     : null, tabs);
 }
 
+const shortDate = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+async function readHistoryMonths(from: number, to: number): Promise<Array<MonthDoc | undefined>> {
+  return Promise.all(monthKeysBetween(from, to).map(key => kvGet<MonthDoc>(key).catch(() => undefined)));
+}
+
+export async function fetchHistoryMeta(): Promise<HistoryMeta | undefined> {
+  if (isDemoMode()) return undefined;
+  return kvGet<HistoryMeta>(HISTORY_META_KEY).catch(() => undefined);
+}
+
+export interface HistoryStatus {
+  meta?: HistoryMeta;
+  days: number;
+  earliest?: string;
+  latest?: string;
+}
+
+/** What the app has saved so far (read-only). */
+export async function fetchHistoryStatus(): Promise<HistoryStatus> {
+  const now = Date.now();
+  const months = await readHistoryMonths(now - 366 * DAY_MS, now);
+  const days = months.flatMap(m => Object.keys(m?.days ?? {})).sort();
+  return { meta: await fetchHistoryMeta(), days: days.length, earliest: days[0], latest: days[days.length - 1] };
+}
+
+/** Run the history capture now (the same endpoint the schedule calls). Resolves with a one-line result. */
+export async function captureHistoryNow(): Promise<string> {
+  const res = await fetch(`${API_URL()}/endpoints/history-snapshot`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' });
+  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; captured?: string[]; groups?: number; error?: string };
+  if (!res.ok || !body.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return `Captured ${body.captured?.length ?? 0} day(s) for ${body.groups ?? 0} group(s).`;
+}
+
+/**
+ * Add the app's saved daily totals for the part of the range the live metrics store no longer holds, and
+ * report how far back data of any kind goes. Saved days are whole UTC days that end before the live store starts.
+ */
+async function addSavedHistory(metrics: GroupMetrics[], startTime: number | undefined, endTime: number | undefined, scope: string[], noticeKey: string): Promise<GroupMetrics[]> {
+  const now = endTime || Date.now();
+  const start = startTime || (now - DAY_MS);
+  const live = await metricsHistoryStart();
+  if (!live || start >= live - DAY_MS) {
+    setIssue(noticeKey, null, scope);
+    return metrics;
+  }
+  const months = await readHistoryMonths(start, live);
+  const saved = earliestSavedDay(months);
+  const savedStart = saved ? dayStartMs(saved) : undefined;
+  const { totals } = sumHistory(months, start, now, live);
+  const merged = metrics.map(m => {
+    const t = totals.get(m.group) ?? [...totals.entries()].find(([id]) => id.toLowerCase() === m.group.toLowerCase())?.[1];
+    return t ? { ...m, inBytes: m.inBytes + t[0], outBytes: m.outBytes + t[1], inEvents: m.inEvents + t[2], outEvents: m.outEvents + t[3] } : m;
+  });
+  const earliest = Math.min(live, savedStart ?? live);
+  setIssue(noticeKey, earliest > start + DAY_MS
+    ? `No data is available before ${shortDate(earliest)}, so totals cover ${shortDate(earliest)} onward even though the range starts ${shortDate(start)}. `
+      + `The live metrics store goes back to ${shortDate(live)}; ${savedStart
+        ? `Chargeback Hub's saved daily history (kept up to 1 year) goes back to ${shortDate(savedStart)}.`
+        : "Chargeback Hub has not saved any history yet. It saves daily totals on a schedule (or use Capture history now under Troubleshooting), so longer ranges fill in over time."}`
+    : null, scope);
+  return merged;
+}
+
 /**
  * Cribl.Cloud labels worker metrics with `__worker_group` (there is no `group` dimension). Input-labeled series carry only "in"
  * figures and output-labeled series only "out" figures, so each is queried on its own and summed per group. Returns null when
@@ -492,6 +557,52 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   } catch (err) {
     queries.push({ label: 'edge nodes (counts only)', path: '/products/edge/workers', request: {}, error: errorMessage(err) });
   }
+  const probeGet = async (label: string, path: string) => {
+    try {
+      const r = await apiFetch<{ items?: unknown[]; count?: number }>(path);
+      queries.push({ label, path, request: {}, rowCount: r?.items?.length ?? 0, rows: [JSON.parse(JSON.stringify(r ?? null, (_k, v) => (Array.isArray(v) && v.length > 25 ? [...v.slice(0, 25), `…${v.length - 25} more`] : v)))] });
+    } catch (err) {
+      queries.push({ label, path, request: {}, error: errorMessage(err) });
+    }
+  };
+  await probeGet('insights retention (days)', '/system-insights/ttl');
+  await probeGet('insights collection settings', '/system/settings/insights');
+  await probeGet('insights metric names', '/system-insights/metrics');
+  const insightsBody = (metric: string, days: number) => ({
+    metricExpressions: [`sum("${metric}").as("v")`],
+    dimensionFilters: [{ name: 'namespace', operator: 'eq', value: 'data_insights' }],
+    dimensionSplits: ['__worker_group'],
+    startTime: latest - days * DAY_MS,
+    endTime: latest,
+    bucketSize: DAY_MS,
+  });
+  for (const [metric, days] of [['cribl.in_bytes_total', 7], ['cribl.in_bytes_total', 90]] as const) {
+    const request = insightsBody(metric, days);
+    try {
+      const r = await apiFetch<{ timeSeries?: Array<{ name?: string; dimensions?: Record<string, string>; points?: Array<{ startTime?: number; value?: number }> }> }>('/insights/metrics/query', { method: 'POST', body: JSON.stringify(request) });
+      const series = r?.timeSeries ?? [];
+      queries.push({
+        label: `insights: ${metric}, last ${days} days, daily buckets split by __worker_group`, path: '/insights/metrics/query', request, rowCount: series.length,
+        rows: series.slice(0, 15).map(t => {
+          const nonEmpty = (t.points ?? []).filter(pt => pt.value);
+          return { dimensions: t.dimensions, points: t.points?.length ?? 0, firstNonEmptyDay: nonEmpty[0]?.startTime ? new Date(nonEmpty[0].startTime).toISOString().slice(0, 10) : null, total: nonEmpty.reduce((sum, pt) => sum + (pt.value ?? 0), 0) };
+        }),
+      });
+    } catch (err) {
+      queries.push({ label: `insights: ${metric}, last ${days} days`, path: '/insights/metrics/query', request, error: errorMessage(err) });
+    }
+  }
+  try {
+    const r = await apiFetch<{ items?: Array<{ id?: string; type?: string }> }>(`/m/${SEARCH_GROUP_ID}/search/datasets`);
+    queries.push({ label: 'search datasets (ids and types only)', path: `/m/${SEARCH_GROUP_ID}/search/datasets`, request: {}, rowCount: r?.items?.length ?? 0, rows: (r?.items ?? []).slice(0, 60).map(d => ({ id: d.id, type: d.type })) });
+  } catch (err) {
+    queries.push({ label: 'search datasets', path: `/m/${SEARCH_GROUP_ID}/search/datasets`, request: {}, error: errorMessage(err) });
+  }
+  try {
+    queries.push({ label: 'saved history (this app)', path: 'kvstore history/*', request: {}, rowCount: 1, rows: [await fetchHistoryStatus()] });
+  } catch (err) {
+    queries.push({ label: 'saved history (this app)', path: 'kvstore history/*', request: {}, error: errorMessage(err) });
+  }
   if (edgeFleets.length > 0) {
     queries.push(await run('metrics labeled with an Edge Fleet name', '/system/metrics/enum', { dimValueFilter: edgeFleets.map(f => f.id), maxValues: 10 }));
   }
@@ -537,9 +648,9 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   const note = (message: string | null) => setIssue(issueKey, message, scope);
   if (groups.length > 0 && !isDemoMode()) {
     try {
-      const byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
+      let byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
       if (byGroup) {
-        await noteMetricsHistory(`metrics-history:${scope.join()}`, startTime, scope);
+        byGroup = await addSavedHistory(byGroup, startTime, endTime, scope, `metrics-history:${scope.join()}`);
         const identical = groupsWithIdenticalTotals(byGroup);
         note(identical.length > 0
           ? `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. These numbers may be inaccurate.`

@@ -11,3 +11,9 @@ endpoints:
     description: "Refreshes the Cribl.Cloud Billing API token in the app's encrypted KV store"
     timeout: 30
     memory: 128
+
+  - name: history-snapshot
+    script: backend/historySnapshot.ts
+    description: "Saves daily Worker Group / Edge Fleet totals (up to one year) so usage history outlives the metrics store's retention"
+    timeout: 60
+    memory: 128

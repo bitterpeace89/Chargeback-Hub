@@ -12,3 +12,10 @@ endpoints:
       KV store"
     timeout: 30
     memory: 128
+
+  - name: history-snapshot
+    script: backend/historySnapshot.js
+    description: "Saves daily Worker Group / Edge Fleet totals (up to one year) so
+      usage history outlives the metrics store's retention"
+    timeout: 60
+    memory: 128

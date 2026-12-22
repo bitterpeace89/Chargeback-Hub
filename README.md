@@ -35,13 +35,13 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-**Latest version: 1.0.13**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.13/Chargeback_Hub-1.0.13.tgz
+**Latest version: 1.0.14**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.14/Chargeback_Hub-1.0.14.tgz
 Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
 
 ### Install from Git (recommended — upgrades don't need a new link)
 1. In Cribl, go to Apps and choose the import from Git option.
-2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.13`.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.14`.
 3. Review the app details and complete installation.
 4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
@@ -97,7 +97,9 @@ The app uses only the Cribl product API paths declared in `config/policies.yml` 
 | GET | `/m/*/system/inputs`, `/m/*/system/inputs/*` | List Sources per group |
 | GET | `/system/teams`, `/system/teams/*`, `/system/teams/*/users` | List Teams and members |
 | GET | `/system/users`, `/system/users/*` | List Users |
-| POST | `/system/metrics/query` | Usage metrics for groups/sources |
+| POST | `/system/metrics/query` | Usage metrics for groups/sources (also used by the history capture) |
+| GET | `/system-insights/ttl`, `/system-insights/metrics`, `/system/settings/insights` | Read-only Insights retention checks (Troubleshooting diagnostics) |
+| POST | `/insights/metrics/query` | Read-only Insights history check (Troubleshooting diagnostics; Cribl.Cloud only) |
 | GET | `/search/usage-groups`, `/m/default_search/search/usage-groups` | Search Usage Groups (Cribl.Cloud only) |
 | GET | `/search/datasets`, `/m/default_search/search/datasets` | Dataset usage stats |
 
@@ -115,6 +117,7 @@ If you never configure a Billing API credential, the app makes no external calls
 
 ## Data And Storage
 
+* Usage history: Cribl's metrics store keeps only a short window (about a week in the environments checked), so a scheduled backend endpoint (`history-snapshot`, every 6 hours, or **Capture history now** under Troubleshooting) saves daily in/out bytes and events per Worker Group and Edge Fleet into KV keys `history/YYYY-MM`. Nothing else is saved (no sources, hostnames or users), and anything older than 1 year is deleted. Time ranges longer than the live store add the saved days, and the app shows a notice saying how far back data actually goes. History starts when the app is installed or upgraded to this version, and only covers what the metrics store still holds at that point.
 * Cost centers: KV keys under `cost-centers/<id>`, shared app-wide.
 * Billing settings (data source, Organization IDs, credit rate, Workspace rules): KV key `billing/config`, shared app-wide.
 * Billing API credential and bearer token: encrypted KV keys (`billingClientBasic[Staging]`, `billingToken[Staging]`), write-only from the browser — only the backend `billing-token` endpoint (refreshed every 12 hours, and on demand) and the platform proxy can read them.
@@ -127,6 +130,7 @@ This app is intended for internal use. Contact: Adam Perry.
 
 ## Known Limitations
 
+* Saved history covers Worker Group and Edge Fleet totals only; per-source and Search user figures still come from live data. Saved history uses whole UTC days, so a range edge that falls mid-day can omit that partial day.
 * The Search Usage "By Dataset" view and the Summary tab's byte/event figures are illustrative pending real usage-metrics wiring (`/system/metrics/query`) — see code comments for the exact gaps.
 * Credit billing requires a Cribl.Cloud organization with billing enabled; free-tier organizations report zero credits.
 * Edge node counts are not yet broken out per cost center.
