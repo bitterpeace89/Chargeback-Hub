@@ -37,10 +37,6 @@ policies:
     actions: ['POST']
   - object: '/system/metrics/enum'
     actions: ['POST']
-  - object: '/m/*/system/metrics/query'
-    actions: ['POST']
-  - object: '/insights/metrics/query'
-    actions: ['POST']
 
   # Search usage groups (Cribl.Cloud only)
   - object: '/search/usage-groups'

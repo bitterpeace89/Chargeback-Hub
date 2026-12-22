@@ -54,3 +54,10 @@ export function deploymentTotals(inputRows: Row[], outputRows: Row[]): Deploymen
     outEvents: outputs.reduce((s, r) => s + num(r['total.out_events']), 0),
   };
 }
+
+/** Totals for one worker group from rows split by `__worker_group` + `input` / `output`. */
+export function totalsForWorkerGroup(groupId: string, inputRows: Row[], outputRows: Row[]): DeploymentTotals {
+  const id = groupId.toLowerCase();
+  const mine = (rows: Row[]) => rows.filter((r) => typeof r.__worker_group === 'string' && r.__worker_group.toLowerCase() === id);
+  return deploymentTotals(mine(inputRows), mine(outputRows));
+}

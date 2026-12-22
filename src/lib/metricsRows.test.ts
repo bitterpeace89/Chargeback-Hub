@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup } from './metricsRows';
+import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup } from './metricsRows';
 
 describe('rowsForGroup', () => {
   const rows = [
@@ -40,5 +40,27 @@ describe('deploymentTotals', () => {
   ];
   it('counts labeled rows only and skips protocol child inputs', () => {
     expect(deploymentTotals(inputRows, outputRows)).toEqual({ inBytes: 150, inEvents: 15, outBytes: 450, outEvents: 45 });
+  });
+});
+
+describe('totalsForWorkerGroup', () => {
+  const inputs = [
+    { __worker_group: 'default', input: 'cribl_http:in_cribl_http', 'total.in_bytes': 700, 'total.in_events': 70 },
+    { __worker_group: 'default', input: 'syslog:in_s', 'total.in_bytes': 10, 'total.in_events': 1 },
+    { __worker_group: 'default', input: 'syslog:in_s:tcp', 'total.in_bytes': 10, 'total.in_events': 1 },
+    { __worker_group: 'stream-ai', input: 'cribl_http:in_cribl_http', 'total.in_bytes': 5, 'total.in_events': 2 },
+    { __worker_group: 'default', 'total.in_bytes': 710, 'total.out_bytes': 900 },
+  ];
+  const outputs = [
+    { __worker_group: 'default', output: 'cribl_lake:default_lake', 'total.out_bytes': 400, 'total.out_events': 40 },
+    { __worker_group: 'search', output: 'cribl_lake:default_lake', 'total.out_bytes': 9, 'total.out_events': 9 },
+    { __worker_group: 'default', 'total.out_bytes': 400 },
+  ];
+  it('attributes only that group\'s labeled rows (rollup rows and child inputs excluded)', () => {
+    expect(totalsForWorkerGroup('default', inputs, outputs)).toEqual({ inBytes: 710, inEvents: 71, outBytes: 400, outEvents: 40 });
+    expect(totalsForWorkerGroup('Stream-AI', inputs, outputs)).toEqual({ inBytes: 5, inEvents: 2, outBytes: 0, outEvents: 0 });
+  });
+  it('returns zeros for a group with no rows (e.g. an Edge Fleet not in this store)', () => {
+    expect(totalsForWorkerGroup('default_fleet', inputs, outputs)).toEqual({ inBytes: 0, inEvents: 0, outBytes: 0, outEvents: 0 });
   });
 });

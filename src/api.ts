@@ -1,7 +1,7 @@
 import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
 import { getCriblApiUrl } from './lib/env';
 import { errorMessage, setIssue } from './lib/diagnostics';
-import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup } from './lib/metricsRows';
+import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup } from './lib/metricsRows';
 import { formatBytes, formatNumber } from './utils';
 import {
   isDemoMode, demoWorkerGroups, demoEdgeFleets, demoSources, demoTeams, demoUsers, demoSearchUsageGroups,
@@ -311,7 +311,7 @@ export interface GroupMetrics {
   columns?: string[];
 }
 
-type MetricRow = { group?: string; input?: string; output?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
+type MetricRow = { group?: string; __worker_group?: string; input?: string; output?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
 
 const METRIC_AGGREGATIONS = [
   'sum("total.in_bytes").as("total.in_bytes")',
@@ -376,6 +376,40 @@ async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, en
   }
 }
 
+/**
+ * Cribl.Cloud labels worker metrics with `__worker_group` (there is no `group` dimension). Input-labeled series carry only "in"
+ * figures and output-labeled series only "out" figures, so each is queried on its own and summed per group. Returns null when
+ * the metrics store has no `__worker_group` label (callers fall back to the legacy per-group query).
+ */
+async function fetchMetricsByWorkerGroup(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[] | null> {
+  const now = endTime || Date.now();
+  const start = startTime || (now - 24 * 60 * 60 * 1000);
+  const [inputRows, outputRows] = await Promise.all([
+    queryMetricRows(start, now, ['__worker_group', 'input']),
+    queryMetricRows(start, now, ['__worker_group', 'output']),
+  ]);
+  if (![...inputRows, ...outputRows].some(r => r.__worker_group)) return null;
+  return groups.map(g => ({
+    group: g.id,
+    ...totalsForWorkerGroup(g.id, inputRows, outputRows),
+    rowCount: inputRows.length + outputRows.length,
+    columns: ['__worker_group', 'input', 'output'],
+  }));
+}
+
+async function fetchSourceMetricsByWorkerGroup(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<SourceMetrics[] | null> {
+  const now = endTime || Date.now();
+  const start = startTime || (now - 24 * 60 * 60 * 1000);
+  const rows = await queryMetricRows(start, now, ['__worker_group', 'input']);
+  if (!rows.some(r => r.__worker_group)) return null;
+  const ids = new Map(groups.map(g => [g.id.toLowerCase(), g.id]));
+  return rows.flatMap(r => {
+    const groupId = r.__worker_group ? ids.get(r.__worker_group.toLowerCase()) : undefined;
+    if (!groupId || !r.input) return [];
+    return [{ input: r.input, group: groupId, inBytes: r['total.in_bytes'] || 0, outBytes: 0, inEvents: r['total.in_events'] || 0, outEvents: 0 }];
+  });
+}
+
 /** Raw metrics-API responses for troubleshooting inaccurate or empty totals. Contains only metric values and group names. */
 export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edgeFleets: ConfigGroup[], earliest: number, latest: number): Promise<string> {
   const run = async (label: string, path: string, body: object) => {
@@ -392,27 +426,13 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   const w = workerGroups[0];
   const e = edgeFleets[0];
   const queries = [
-    await run('system: all data, split by group', sysPath, { aggs: aggs(['group']), earliest, latest }),
-    await run('system: all data, split by input', sysPath, { aggs: aggs(['input']), earliest, latest }),
-    await run('system: all data, split by output', sysPath, { aggs: aggs(['output']), earliest, latest }),
-    await run('system: metric and dimension names', '/system/metrics/enum', { maxValues: 25 }),
+    await run('system: split by __worker_group and input', sysPath, { aggs: aggs(['__worker_group', 'input']), earliest, latest }),
+    await run('system: split by __worker_group and output', sysPath, { aggs: aggs(['__worker_group', 'output']), earliest, latest }),
+    await run('system: split by __worker_group only', sysPath, { aggs: aggs(['__worker_group']), earliest, latest }),
+    await run('system: dimensions of total.in_bytes / total.out_bytes', '/system/metrics/enum', { metricNameFilter: ['total.in_bytes', 'total.out_bytes'], maxValues: 60 }),
   ];
   for (const g of [w, e]) {
-    if (!g) continue;
-    queries.push(await run(`group context: ${g.id}, split by input`, `/m/${g.id}/system/metrics/query`, { aggs: aggs(['input']), earliest, latest }));
-    queries.push(await run(`group context: ${g.id}, split by output`, `/m/${g.id}/system/metrics/query`, { aggs: aggs(['output']), earliest, latest }));
-  }
-  if (w) {
-    const insights = (extra: object) => ({
-      metricExpressions: ['sum("cribl.in_bytes_total").as("bytes_in")', 'sum("cribl.events_in_total").as("events_in")'],
-      startTime: earliest,
-      endTime: latest,
-      ...extra,
-    });
-    const ns = { name: 'namespace', operator: 'eq', value: 'data_insights' };
-    queries.push(await run(`insights: ${w.id} (filtered by group)`, '/insights/metrics/query', insights({ dimensionFilters: [ns, { name: 'group', operator: 'eq', value: w.id }] })));
-    queries.push(await run('insights: all, split by group', '/insights/metrics/query', insights({ dimensionFilters: [ns], dimensionSplits: ['group'] })));
-    queries.push(await run('insights: all, split by __worker_group', '/insights/metrics/query', insights({ dimensionFilters: [ns], dimensionSplits: ['__worker_group'] })));
+    if (g) queries.push(await run(`system: filtered to __worker_group "${g.id}"`, sysPath, { where: `__worker_group=="${g.id}"`, aggs: aggs(['__worker_group']), earliest, latest }));
   }
   return JSON.stringify({
     window: { earliest: new Date(earliest).toISOString(), latest: new Date(latest).toISOString() },
@@ -452,6 +472,25 @@ export async function fetchGroupMetrics(groupId: string, startTime?: number, end
 
 export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[]> {
   const issueKey = `group-metrics:${groups.map(g => g.id).sort().join(',')}`;
+  if (groups.length > 0 && !isDemoMode()) {
+    try {
+      const byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
+      if (byGroup) {
+        const identical = groupsWithIdenticalTotals(byGroup);
+        const silent = byGroup.filter(m => !m.inBytes && !m.outBytes && !m.inEvents && !m.outEvents).map(m => m.group);
+        setIssue(issueKey, identical.length > 0
+          ? `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. These numbers may be inaccurate.`
+          : silent.length === byGroup.length
+            ? `The metrics store reported no traffic for any of these groups in the selected range: [${silent.join(', ')}].`
+            : silent.length > 0
+              ? `No traffic was reported for [${silent.join(', ')}] in the selected range (no data, or this group's metrics are not collected in this metrics store).`
+              : null);
+        return byGroup;
+      }
+    } catch (err) {
+      console.error('Per-worker-group metrics query failed, falling back:', err);
+    }
+  }
   const results = await Promise.allSettled(
     groups.map(g => fetchGroupMetrics(g.id, startTime, endTime))
   );
@@ -536,6 +575,17 @@ export async function fetchSourceMetrics(groupId: string, startTime?: number, en
 
 export async function fetchAllSourceMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<SourceMetrics[]> {
   const streamGroups = groups.filter(g => g.product === 'stream');
+  if (streamGroups.length > 0 && !isDemoMode()) {
+    try {
+      const byGroup = await fetchSourceMetricsByWorkerGroup(streamGroups, startTime, endTime);
+      if (byGroup) {
+        setIssue('source-metrics', null);
+        return byGroup;
+      }
+    } catch (err) {
+      console.error('Per-worker-group source metrics query failed, falling back:', err);
+    }
+  }
   const results = await Promise.allSettled(
     streamGroups.map(g => fetchSourceMetrics(g.id, startTime, endTime))
   );
