@@ -35,13 +35,13 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 ## Installation
 
-**Latest version: 1.0.3**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.3/Chargeback_Hub-1.0.3.tgz
+**Latest version: 1.0.4**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.4/Chargeback_Hub-1.0.4.tgz
 Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
 
 ### Install from Git (recommended — upgrades don't need a new link)
 1. In Cribl, go to Apps and choose the import from Git option.
-2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.3`.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.4`.
 3. Review the app details and complete installation.
 4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
@@ -191,7 +191,7 @@ config/
 
 `npm run package` increments the patch version by default (`--minor`/`--major`/`--version X.Y.Z` to choose otherwise). Each packaged `.tgz` under `build/` is a reproducible install artifact.
 
-To keep Git installs working, after packaging run `scripts/sync-install-layout.sh build/Chargeback_Hub-X.Y.Z.tgz` and commit the refreshed `default/` and `static/` folders at the repo root with the release.
+To keep Git installs working, after packaging run `rm -rf default static && tar -xzf build/Chargeback_Hub-X.Y.Z.tgz default static` and commit the refreshed `default/` and `static/` folders at the repo root with the release.
 
 ## License
 
