@@ -1,7 +1,8 @@
 import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
 import { getCriblApiUrl } from './lib/env';
 import { errorMessage, setIssue } from './lib/diagnostics';
-import { groupsWithIdenticalTotals, rowsForGroup } from './lib/metricsRows';
+import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup } from './lib/metricsRows';
+import { formatBytes, formatNumber } from './utils';
 import {
   isDemoMode, demoWorkerGroups, demoEdgeFleets, demoSources, demoTeams, demoUsers, demoSearchUsageGroups,
   demoSearchJobs, demoDatasets, demoDatasetUsage, demoGroupMetrics, demoSourceMetrics,
@@ -310,7 +311,7 @@ export interface GroupMetrics {
   columns?: string[];
 }
 
-type MetricRow = { group?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
+type MetricRow = { group?: string; input?: string; output?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
 
 const METRIC_AGGREGATIONS = [
   'sum("total.in_bytes").as("total.in_bytes")',
@@ -329,10 +330,10 @@ function toGroupMetrics(groupId: string, rows: MetricRow[]): GroupMetrics {
   }), { group: groupId, inBytes: 0, outBytes: 0, inEvents: 0, outEvents: 0, rowCount: rows.length, columns: rows[0] ? Object.keys(rows[0]) : [] });
 }
 
-async function queryMetricRows(earliest: number, latest: number): Promise<MetricRow[]> {
+async function queryMetricRows(earliest: number, latest: number, splitBys: string[] = ['group']): Promise<MetricRow[]> {
   const result = await apiFetch<{ results?: MetricRow[] }>('/system/metrics/query', {
     method: 'POST',
-    body: JSON.stringify({ aggs: { aggregations: METRIC_AGGREGATIONS, cumulative: true, splitBys: ['group'] }, earliest, latest }),
+    body: JSON.stringify({ aggs: { aggregations: METRIC_AGGREGATIONS, cumulative: true, splitBys }, earliest, latest }),
   });
   return result?.results || [];
 }
@@ -357,6 +358,11 @@ async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, en
         return toGroupMetrics(g.id, found);
       });
       if (matched > 0) return { metrics, message: '' };
+      if (!rows.some(r => r.group)) {
+        const [inputRows, outputRows] = await Promise.all([queryMetricRows(start, now, ['input']), queryMetricRows(start, now, ['output'])]);
+        const t = deploymentTotals(inputRows, outputRows);
+        return { message: `This environment's metrics carry no group label, so totals cannot be split by Worker Group or Edge Fleet from this API. Deployment-wide totals for the selected range (all groups combined): ${formatBytes(t.inBytes)} in / ${formatBytes(t.outBytes)} out, ${formatNumber(t.inEvents)} events in / ${formatNumber(t.outEvents)} events out.` };
+      }
       return { message: `The metrics store has data for group value(s) [${groupValues(rows) || 'none named'}] (columns: ${Object.keys(rows[0]).join(', ')}) but none match this app's group IDs [${groups.map(g => g.id).join(', ')}].` };
     }
     const wide = await queryMetricRows(now - 30 * 24 * 60 * 60 * 1000, now);
@@ -372,24 +378,41 @@ async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, en
 
 /** Raw metrics-API responses for troubleshooting inaccurate or empty totals. Contains only metric values and group names. */
 export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edgeFleets: ConfigGroup[], earliest: number, latest: number): Promise<string> {
-  const run = async (label: string, body: object) => {
+  const run = async (label: string, path: string, body: object) => {
     try {
-      const result = await apiFetch<{ results?: unknown[] }>('/system/metrics/query', { method: 'POST', body: JSON.stringify(body) });
-      const rows = result?.results ?? [];
-      return { label, request: body, rowCount: rows.length, rows: rows.slice(0, 25) };
+      const result = await apiFetch<{ results?: unknown[]; items?: unknown[]; timeSeries?: unknown[] }>(path, { method: 'POST', body: JSON.stringify(body) });
+      const rows = result?.results ?? result?.items ?? result?.timeSeries ?? (result ? [result] : []);
+      return { label, path, request: body, rowCount: rows.length, rows: rows.slice(0, 15) };
     } catch (err) {
-      return { label, request: body, error: errorMessage(err) };
+      return { label, path, request: body, error: errorMessage(err) };
     }
   };
   const aggs = (splitBys?: string[]) => ({ aggregations: METRIC_AGGREGATIONS, cumulative: true, ...(splitBys ? { splitBys } : {}) });
+  const sysPath = '/system/metrics/query';
+  const w = workerGroups[0];
+  const e = edgeFleets[0];
   const queries = [
-    await run('all data, split by group', { aggs: aggs(['group']), earliest, latest }),
-    await run('all data, no split', { aggs: aggs(), earliest, latest }),
-    await run('all data, split by input', { aggs: aggs(['input']), earliest, latest }),
-    await run('all data, split by output', { aggs: aggs(['output']), earliest, latest }),
+    await run('system: all data, split by group', sysPath, { aggs: aggs(['group']), earliest, latest }),
+    await run('system: all data, split by input', sysPath, { aggs: aggs(['input']), earliest, latest }),
+    await run('system: all data, split by output', sysPath, { aggs: aggs(['output']), earliest, latest }),
+    await run('system: metric and dimension names', '/system/metrics/enum', { maxValues: 25 }),
   ];
-  for (const g of [workerGroups[0], edgeFleets[0]]) {
-    if (g) queries.push(await run(`filtered to ${g.id}`, { where: `group=="${g.id}"`, aggs: aggs(['group']), earliest, latest }));
+  for (const g of [w, e]) {
+    if (!g) continue;
+    queries.push(await run(`group context: ${g.id}, split by input`, `/m/${g.id}/system/metrics/query`, { aggs: aggs(['input']), earliest, latest }));
+    queries.push(await run(`group context: ${g.id}, split by output`, `/m/${g.id}/system/metrics/query`, { aggs: aggs(['output']), earliest, latest }));
+  }
+  if (w) {
+    const insights = (extra: object) => ({
+      metricExpressions: ['sum("cribl.in_bytes_total").as("bytes_in")', 'sum("cribl.events_in_total").as("events_in")'],
+      startTime: earliest,
+      endTime: latest,
+      ...extra,
+    });
+    const ns = { name: 'namespace', operator: 'eq', value: 'data_insights' };
+    queries.push(await run(`insights: ${w.id} (filtered by group)`, '/insights/metrics/query', insights({ dimensionFilters: [ns, { name: 'group', operator: 'eq', value: w.id }] })));
+    queries.push(await run('insights: all, split by group', '/insights/metrics/query', insights({ dimensionFilters: [ns], dimensionSplits: ['group'] })));
+    queries.push(await run('insights: all, split by __worker_group', '/insights/metrics/query', insights({ dimensionFilters: [ns], dimensionSplits: ['__worker_group'] })));
   }
   return JSON.stringify({
     window: { earliest: new Date(earliest).toISOString(), latest: new Date(latest).toISOString() },

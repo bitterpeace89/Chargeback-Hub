@@ -22,3 +22,35 @@ export function groupsWithIdenticalTotals(metrics: Totals[]): string[] {
   }
   return [...byTotals.values()].filter((ids) => ids.length > 1).flat();
 }
+
+export interface DeploymentTotals {
+  inBytes: number;
+  inEvents: number;
+  outBytes: number;
+  outEvents: number;
+}
+
+type Row = Record<string, unknown>;
+const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+
+/**
+ * Deployment-wide totals from rows labeled by `input` / `output`. Unlabeled rows are rollups of the
+ * labeled ones, and a `type:name:protocol` input repeats its `type:name` parent, so counting either
+ * would double-count.
+ */
+export function deploymentTotals(inputRows: Row[], outputRows: Row[]): DeploymentTotals {
+  const inputs = inputRows.filter((r): r is Row & { input: string } => typeof r.input === 'string');
+  const ids = new Set(inputs.map((r) => r.input));
+  const isChild = (id: string) => {
+    const parts = id.split(':');
+    return parts.length >= 3 && ids.has(parts.slice(0, 2).join(':'));
+  };
+  const counted = inputs.filter((r) => !isChild(r.input));
+  const outputs = outputRows.filter((r) => typeof r.output === 'string');
+  return {
+    inBytes: counted.reduce((s, r) => s + num(r['total.in_bytes']), 0),
+    inEvents: counted.reduce((s, r) => s + num(r['total.in_events']), 0),
+    outBytes: outputs.reduce((s, r) => s + num(r['total.out_bytes']), 0),
+    outEvents: outputs.reduce((s, r) => s + num(r['total.out_events']), 0),
+  };
+}
