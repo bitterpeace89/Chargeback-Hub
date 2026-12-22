@@ -113,8 +113,10 @@ async function fetchEdgeNodeCounts(): Promise<Record<string, number>> {
     for (const node of result.items) {
       counts[node.group] = (counts[node.group] || 0) + 1;
     }
+    setIssue('edge-nodes', null);
   } catch (err) {
     console.error('Failed to fetch edge node counts:', err);
+    setIssue('edge-nodes', `Edge node counts (GET /products/edge/workers) failed, so node counts show 0: ${errorMessage(err)}`);
   }
   return counts;
 }
@@ -434,6 +436,25 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   for (const g of [w, e]) {
     if (g) queries.push(await run(`system: filtered to __worker_group "${g.id}"`, sysPath, { where: `__worker_group=="${g.id}"`, aggs: aggs(['__worker_group']), earliest, latest }));
   }
+  try {
+    const nodes = await apiFetch<{ items?: Array<{ group?: string; status?: string; connectionStatus?: string; disconnected?: boolean }>; count?: number; totalCount?: number }>('/products/edge/workers');
+    const byGroup: Record<string, { nodes: number; disconnected: number; statuses: Record<string, number> }> = {};
+    for (const n of nodes?.items ?? []) {
+      const key = n.group ?? '(none)';
+      const entry = byGroup[key] ?? { nodes: 0, disconnected: 0, statuses: {} };
+      entry.nodes += 1;
+      if (n.disconnected) entry.disconnected += 1;
+      const status = n.connectionStatus ?? n.status ?? 'unknown';
+      entry.statuses[status] = (entry.statuses[status] ?? 0) + 1;
+      byGroup[key] = entry;
+    }
+    queries.push({ label: 'edge nodes (counts only)', path: '/products/edge/workers', request: {}, rowCount: nodes?.items?.length ?? 0, rows: [{ count: nodes?.count, totalCount: nodes?.totalCount, byGroup }] });
+  } catch (err) {
+    queries.push({ label: 'edge nodes (counts only)', path: '/products/edge/workers', request: {}, error: errorMessage(err) });
+  }
+  if (edgeFleets.length > 0) {
+    queries.push(await run('metrics labeled with an Edge Fleet name', '/system/metrics/enum', { dimValueFilter: edgeFleets.map(f => f.id), maxValues: 10 }));
+  }
   return JSON.stringify({
     window: { earliest: new Date(earliest).toISOString(), latest: new Date(latest).toISOString() },
     workerGroups: workerGroups.map(g => g.id),
@@ -477,14 +498,18 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
       const byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
       if (byGroup) {
         const identical = groupsWithIdenticalTotals(byGroup);
-        const silent = byGroup.filter(m => !m.inBytes && !m.outBytes && !m.inEvents && !m.outEvents).map(m => m.group);
         setIssue(issueKey, identical.length > 0
           ? `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. These numbers may be inaccurate.`
-          : silent.length === byGroup.length
-            ? `The metrics store reported no traffic for any of these groups in the selected range: [${silent.join(', ')}].`
-            : silent.length > 0
-              ? `No traffic was reported for [${silent.join(', ')}] in the selected range (no data, or this group's metrics are not collected in this metrics store).`
-              : null);
+          : null);
+        for (const m of byGroup) {
+          const g = groups.find(x => x.id === m.group);
+          const silent = !m.inBytes && !m.outBytes && !m.inEvents && !m.outEvents;
+          setIssue(`group-metrics:${m.group}`, silent
+            ? (g?.product === 'edge' && !g.nodeCount
+              ? `${m.group}: no traffic reported. This Edge Fleet shows 0 connected nodes and its metrics are not in this metrics store.`
+              : `${m.group}: no traffic reported in the selected range (no data, or this group's metrics are not in this metrics store).`)
+            : null);
+        }
         return byGroup;
       }
     } catch (err) {

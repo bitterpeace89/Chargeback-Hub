@@ -103,7 +103,7 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
       />
 
       {!demoMode && issues.length > 0 && (
-        <Alert appearance="warning" title="Usage data is not loading correctly">
+        <Alert appearance="warning" title="Usage data notices">
           {issues.map((message) => <div key={message}>{message}</div>)}
         </Alert>
       )}
