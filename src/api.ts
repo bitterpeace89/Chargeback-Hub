@@ -230,12 +230,12 @@ export async function fetchSearchJobs(startTime?: number, endTime?: number, limi
       ...(startTime ? { earliest: String(startTime) } : {}),
       ...(endTime ? { latest: String(endTime) } : {}),
     });
-    const result = await apiFetch<{ items: SearchJob[]; count?: number }>(`/search/jobs?${params}`);
+    const result = await apiFetch<{ items: SearchJob[]; count?: number }>(`/m/${SEARCH_GROUP_ID}/search/jobs?${params}`);
     setIssue('search-jobs', null);
     return result.items || [];
   } catch (err) {
     console.error('Failed to fetch search jobs:', err);
-    setIssue('search-jobs', `Search jobs (GET /search/jobs) failed: ${errorMessage(err)}`);
+    setIssue('search-jobs', `Search jobs (GET /m/default_search/search/jobs) failed: ${errorMessage(err)}`);
     return [];
   }
 }
@@ -243,12 +243,12 @@ export async function fetchSearchJobs(startTime?: number, endTime?: number, limi
 export async function fetchDatasets(): Promise<SearchDataset[]> {
   if (isDemoMode()) return demoDatasets();
   try {
-    const result = await apiFetch<{ items: SearchDataset[] }>('/search/datasets');
+    const result = await apiFetch<{ items: SearchDataset[] }>(`/m/${SEARCH_GROUP_ID}/search/datasets`);
     setIssue('datasets', null);
     return result.items || [];
   } catch (err) {
     console.error('Failed to fetch datasets:', err);
-    setIssue('datasets', `Search datasets (GET /search/datasets) failed: ${errorMessage(err)}`);
+    setIssue('datasets', `Search datasets (GET /m/default_search/search/datasets) failed: ${errorMessage(err)}`);
     return [];
   }
 }
@@ -262,7 +262,7 @@ export async function fetchDatasetUsageStats(datasetId: string, startTime?: numb
     queryCounts?: Array<{ startTime: number; counts: Array<{ type: string; count: number }> }>;
     topUsers?: Array<{ user: string; userDisplayName?: string; queryCount: number }>;
     lastQueryTime?: number;
-  }>(`/search/datasets/${encodeURIComponent(datasetId)}/usage-stats?${params}`);
+  }>(`/m/${SEARCH_GROUP_ID}/search/datasets/${encodeURIComponent(datasetId)}/usage-stats?${params}`);
   const queryCount = (result.queryCounts || [])
     .flatMap(bucket => bucket.counts)
     .reduce((sum, c) => sum + c.count, 0);
@@ -294,6 +294,9 @@ export interface GroupMetrics {
   outBytes: number;
   inEvents: number;
   outEvents: number;
+  /** Diagnostics: how many rows the metrics API returned and the column names of the first one. */
+  rowCount?: number;
+  columns?: string[];
 }
 
 export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {
@@ -321,13 +324,15 @@ export async function fetchGroupMetrics(groupId: string, startTime?: number, end
   });
   // The API can return multiple rows for the same group (observed even with cumulative:true) —
   // sum them, matching the proven-correct pattern in fetchSourceMetrics/SourcesView below.
-  return (result.results || []).reduce<GroupMetrics>((acc, item) => ({
+  const rows = result?.results || [];
+  return rows.reduce<GroupMetrics>((acc, item) => ({
+    ...acc,
     group: item.group || groupId,
     inBytes: acc.inBytes + (item['total.in_bytes'] || 0),
     outBytes: acc.outBytes + (item['total.out_bytes'] || 0),
     inEvents: acc.inEvents + (item['total.in_events'] || 0),
     outEvents: acc.outEvents + (item['total.out_events'] || 0),
-  }), { group: groupId, inBytes: 0, outBytes: 0, inEvents: 0, outEvents: 0 });
+  }), { group: groupId, inBytes: 0, outBytes: 0, inEvents: 0, outEvents: 0, rowCount: rows.length, columns: rows[0] ? Object.keys(rows[0]) : [] });
 }
 
 export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[]> {
@@ -347,8 +352,10 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   const metrics = results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
   if (failures.length === 0) {
     const anyTraffic = metrics.some(m => m.inBytes || m.outBytes || m.inEvents || m.outEvents);
+    const totalRows = metrics.reduce((sum, m) => sum + (m.rowCount ?? 0), 0);
+    const columns = metrics.find(m => m.columns?.length)?.columns?.join(', ');
     setIssue(issueKey, groups.length > 0 && !anyTraffic
-      ? `The metrics query succeeded but returned no events or bytes for any of the ${groups.length} group(s) in the selected time range. If traffic is expected, check the time range and that the group IDs and app permissions are correct.`
+      ? `The metrics query succeeded but reported no events or bytes for any of the ${groups.length} group(s) in the selected time range (the API returned ${totalRows} row(s)${columns ? `; columns: ${columns}` : ''}). If traffic is expected, send this message to the app developer.`
       : null);
   }
   return metrics;

@@ -61,3 +61,7 @@ policies:
   # Search jobs (for real per-user search activity on the Search Usage tab)
   - object: '/search/jobs'
     actions: ['GET']
+  - object: '/m/default_search/search/jobs'
+    actions: ['GET']
+  - object: '/m/default_search/search/datasets/*/usage-stats'
+    actions: ['GET']
