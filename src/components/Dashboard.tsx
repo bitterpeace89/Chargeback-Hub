@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Alert, TabNav, Text } from '@capra/core';
+import { Alert, Checkbox, TabNav, Text } from '@capra/core';
 import type { TabId } from '../types';
 import {
   useWorkerGroups, useEdgeFleets, useSearchUsageGroups, useAllGroups, useCostCenters, useTeams, useUsers,
@@ -13,6 +13,7 @@ import { SourcesView } from './SourcesView';
 import { BillingSetup } from './BillingSetup';
 import { GoatIllustration } from './GoatIllustration';
 import { getTimeRangeMs, type TimeRangeKey } from './TimeRangeSelector';
+import { useIssues } from '../lib/diagnostics';
 
 const tabItems = [
   { key: 'summary', name: 'Summary' },
@@ -24,7 +25,12 @@ const tabItems = [
   { key: 'billing-setup', name: 'Billing Setup' },
 ];
 
-export function Dashboard() {
+interface DashboardProps {
+  demoMode: boolean;
+  onDemoModeChange: (on: boolean) => void;
+}
+
+export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
   const [activeTab, setActiveTab] = useState<TabId>('summary');
   const [sourcesTimeRange, setSourcesTimeRange] = useState<TimeRangeKey>('1d');
   const [summaryTimeRange, setSummaryTimeRange] = useState<TimeRangeKey>('7d');
@@ -58,6 +64,8 @@ export function Dashboard() {
   const searchJobs = useSearchJobs(searchStart, searchEnd);
   const datasetUsage = useDatasetUsage(datasets.data || [], searchStart, searchEnd);
 
+  const issues = useIssues();
+
   const hasError = workerGroups.error || edgeFleets.error || searchUsageGroups.error || sources.error || sourceMetrics.error;
 
   return (
@@ -75,12 +83,29 @@ export function Dashboard() {
         </div>
       </div>
 
+      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+        <Checkbox checked={demoMode} onChange={() => onDemoModeChange(!demoMode)} />
+        <Text variant="body-sm-normal" color="secondary">Use demo data (for concept demos)</Text>
+      </label>
+
+      {demoMode && (
+        <Alert appearance="info" title="Demo data">
+          Everything on these tabs except Billing Setup is sample data, not your real usage. Cost center changes made in demo mode are not saved.
+        </Alert>
+      )}
+
       <TabNav
         aria-label="Dashboard sections"
         activeKey={activeTab}
         onTabPress={(key) => setActiveTab(key as TabId)}
         items={tabItems}
       />
+
+      {!demoMode && issues.length > 0 && (
+        <Alert appearance="warning" title="Usage data is not loading correctly">
+          {issues.map((message) => <div key={message}>{message}</div>)}
+        </Alert>
+      )}
 
       {hasError && (
         <Alert appearance="warning" title="Some data could not be loaded">
