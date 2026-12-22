@@ -1,7 +1,7 @@
 import type { ConfigGroup, CostCenter, DatasetUsageStats, SearchDataset, SearchJob, SearchUsageGroup, Source, Team, User } from './types';
 import { getCriblApiUrl } from './lib/env';
 import { errorMessage, setIssue } from './lib/diagnostics';
-import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup, withoutChildInputs } from './lib/metricsRows';
+import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup, withoutChildInputs, countNodesByGroup } from './lib/metricsRows';
 import { formatBytes, formatNumber } from './utils';
 import { DAY_MS, dayStartMs, earliestSavedDay, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
 import {
@@ -107,19 +107,28 @@ export async function fetchWorkerGroups(): Promise<ConfigGroup[]> {
     .map(g => ({ ...g, product: 'stream' as const }));
 }
 
+/** Node counts by lower-cased fleet id. Uses the nodes API; when it returns nothing, counts the nodes that reported metrics in the last 24 hours. */
 async function fetchEdgeNodeCounts(): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   try {
     const result = await apiFetch<{ items: Array<{ group: string }> }>('/products/edge/workers');
     for (const node of result.items) {
-      counts[node.group] = (counts[node.group] || 0) + 1;
+      const key = node.group.toLowerCase();
+      counts[key] = (counts[key] || 0) + 1;
     }
     setIssue('edge-nodes', null);
   } catch (err) {
     console.error('Failed to fetch edge node counts:', err);
-    setIssue('edge-nodes', `Edge node counts (GET /products/edge/workers) failed, so node counts show 0: ${errorMessage(err)}`, ['edge-fleets']);
+    setIssue('edge-nodes', `Edge node list (GET /products/edge/workers) failed: ${errorMessage(err)}`, ['edge-fleets']);
   }
-  return counts;
+  if (Object.keys(counts).length > 0) return counts;
+  try {
+    const now = Date.now();
+    return countNodesByGroup(await queryMetricRows(now - 24 * 60 * 60 * 1000, now, ['__worker_group', '__worker_node']));
+  } catch (err) {
+    console.error('Failed to count edge nodes from metrics:', err);
+    return counts;
+  }
 }
 
 export async function fetchEdgeFleets(): Promise<ConfigGroup[]> {
@@ -137,7 +146,7 @@ export async function fetchEdgeFleets(): Promise<ConfigGroup[]> {
       isFleet: true,
       isSubfleet: hasParent,
       parentId,
-      nodeCount: Object.keys(nodeCounts).length > 0 ? (nodeCounts[g.id] ?? 0) : undefined,
+      nodeCount: Object.keys(nodeCounts).length > 0 ? (nodeCounts[g.id.toLowerCase()] ?? 0) : undefined,
     };
   });
 }
@@ -314,7 +323,7 @@ export interface GroupMetrics {
   columns?: string[];
 }
 
-type MetricRow = { group?: string; __worker_group?: string; input?: string; output?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
+type MetricRow = { group?: string; __worker_group?: string; __worker_node?: string; input?: string; output?: string; 'total.in_bytes'?: number; 'total.out_bytes'?: number; 'total.in_events'?: number; 'total.out_events'?: number };
 
 const METRIC_AGGREGATIONS = [
   'sum("total.in_bytes").as("total.in_bytes")',
