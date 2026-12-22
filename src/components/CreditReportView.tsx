@@ -172,14 +172,14 @@ export function CreditReportView({ costCenters, loading: costCentersLoading }: C
 
       {costCenters.length === 0 && (
         <Alert appearance="info" title="No cost centers yet">
-          Add cost centers and assign Workspaces on the Billing Setup tab to start allocating usage.
+          Add cost centers and assign Workspaces on the Setup tab to start allocating usage.
         </Alert>
       )}
 
       {config.dataSource === 'billingApi' && !usage.loading && !usage.error && usage.records?.length === 0 && (
         <Alert appearance="info" title="No credit consumption reported">
           The billing API reported no credit consumption for {formatMonth(period)}. Organizations without a contract
-          (for example, free tier) show zero here. Switch to demo data on the Billing Setup tab to try out the report.
+          (for example, free tier) show zero here. Switch to demo data on the Setup tab to try out the report.
         </Alert>
       )}
 
@@ -187,7 +187,7 @@ export function CreditReportView({ costCenters, loading: costCentersLoading }: C
         <Alert appearance="warning" title="No Workspace attribution">
           The billing API didn't attribute any of this period's usage to a Workspace. This is expected for months before
           your contract started. It is reported as Organization-level. Assign it with a rule for "Organization-level" or
-          the "*" catch-all on the Billing Setup tab.
+          the "*" catch-all on the Setup tab.
         </Alert>
       )}
 

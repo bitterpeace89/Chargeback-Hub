@@ -120,4 +120,4 @@ export interface DatasetUsageStats {
   lastQueryTime?: number;
 }
 
-export type TabId = 'summary' | 'worker-groups' | 'sources' | 'edge-fleets' | 'search-usage' | 'cost-centers' | 'billing-setup';
+export type TabId = 'summary' | 'worker-groups' | 'sources' | 'edge-fleets' | 'search-usage' | 'cost-centers' | 'setup';

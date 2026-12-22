@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Alert, Checkbox, TabNav, Text } from '@capra/core';
+import { Alert, Button, Checkbox, TabNav, Text } from '@capra/core';
 import type { TabId } from '../types';
 import {
   useWorkerGroups, useEdgeFleets, useSearchUsageGroups, useAllGroups, useCostCenters, useTeams, useUsers,
@@ -23,7 +23,7 @@ const tabItems = [
   { key: 'edge-fleets', name: 'Edge Fleets' },
   { key: 'search-usage', name: 'Search Usage' },
   { key: 'cost-centers', name: 'Cost Centers' },
-  { key: 'billing-setup', name: 'Billing Setup' },
+  { key: 'setup', name: 'Setup' },
 ];
 
 interface DashboardProps {
@@ -92,7 +92,7 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
 
       {demoMode && (
         <Alert appearance="info" title="Demo data">
-          Everything on these tabs except Billing Setup is sample data, not your real usage. Cost center changes made in demo mode are not saved.
+          Everything on these tabs except Setup is sample data, not your real usage. Cost center changes made in demo mode are not saved.
         </Alert>
       )}
 
@@ -106,6 +106,7 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
       {!demoMode && issues.length > 0 && (
         <Alert appearance="warning" title="Usage data notices">
           {issues.map((message) => <div key={message}>{message}</div>)}
+          <Button variant="tertiary" onClick={() => setActiveTab('setup')}>Open Setup for troubleshooting and saved history</Button>
         </Alert>
       )}
 
@@ -201,19 +202,20 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
           />
         )}
 
-        {activeTab === 'billing-setup' && (
-          <BillingSetup costCenters={costCenters.data || []} loading={costCenters.loading} />
+        {activeTab === 'setup' && (
+          <>
+            <BillingSetup costCenters={costCenters.data || []} loading={costCenters.loading} />
+            {!demoMode && (
+              <MetricsDiagnostics
+                workerGroups={workerGroups.data || []}
+                edgeFleets={edgeFleets.data || []}
+                startTime={summaryStart}
+                endTime={summaryEnd}
+              />
+            )}
+          </>
         )}
       </div>
-
-      {!demoMode && (
-        <MetricsDiagnostics
-          workerGroups={workerGroups.data || []}
-          edgeFleets={edgeFleets.data || []}
-          startTime={summaryStart}
-          endTime={summaryEnd}
-        />
-      )}
     </div>
   );
 }

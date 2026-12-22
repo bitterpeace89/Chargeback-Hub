@@ -468,7 +468,7 @@ async function addSavedHistory(metrics: GroupMetrics[], startTime: number | unde
     ? `No data is available before ${shortDate(earliest)}, so totals cover ${shortDate(earliest)} onward even though the range starts ${shortDate(start)}. `
       + `The live metrics store goes back to ${shortDate(live)}; ${savedStart
         ? `Chargeback Hub's saved daily history (kept up to 1 year) goes back to ${shortDate(savedStart)}.`
-        : "Chargeback Hub has not saved any history yet. It saves daily totals on a schedule (or use Capture history now under Troubleshooting), so longer ranges fill in over time."}`
+        : "Chargeback Hub has not saved any history yet. It saves daily totals on a schedule (or use Capture history now under Setup > Troubleshooting), so longer ranges fill in over time."}`
     : null, scope);
   return merged;
 }

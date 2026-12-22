@@ -42,7 +42,7 @@ interface DataThroughputRow {
   inEvents: number;
   outEvents: number;
   estCredits: number;
-  /** Cribl.Cloud billing-API credits allocated via Workspace rules on the Billing Setup tab. */
+  /** Cribl.Cloud billing-API credits allocated via Workspace rules on the Setup tab. */
   billedCredits: number;
   billedAmount: string;
 }
@@ -190,7 +190,7 @@ export function CostCenterSummary({
     [BILLED_PERIOD],
   );
 
-  /** Credits billed to each cost center via the Billing Setup tab's Workspace rules, for the last closed month. */
+  /** Credits billed to each cost center via the Setup tab's Workspace rules, for the last closed month. */
   const billedByCostCenter = useMemo(() => {
     if (!billingSettings || !billedUsage.records) return new Map<string, number>();
     const config = withCostCenters(billingSettings, costCenters);
@@ -470,7 +470,7 @@ export function CostCenterSummary({
         <Card.Content>
           <Text variant="body-sm-normal" color="tertiary">
             Data In/Out/Events are real metrics from Cribl. Est. Credits is a rough estimate (1 GB ≈ 1 credit); Billed
-            Credits/Amount, when present, come from the Billing Setup tab's real Cribl.Cloud credit-consumption data.
+            Credits/Amount, when present, come from the Setup tab's real Cribl.Cloud credit-consumption data.
           </Text>
           <Table
             columns={dataColumns as any}

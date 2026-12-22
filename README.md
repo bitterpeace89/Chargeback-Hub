@@ -29,19 +29,19 @@ Chargeback Hub is a Cribl app that tracks resource usage across Worker Groups, E
 
 * Required Cribl product or deployment type: Cribl Stream and/or Edge; Cribl.Cloud for the credit-billing features (optional — the rest of the app works without Cribl.Cloud).
 * Required permissions or roles: an admin must share the app (grants the policies in `config/policies.yml`); credit billing needs a Cribl.Cloud API Credential with the Billing Reader role.
-* Required external systems or APIs: Cribl.Cloud management-plane Billing API (`gateway.cribl.cloud` / `gateway.cribl-staging.cloud`), only if using the Billing Setup tab.
-* Required configuration values: Cribl.Cloud Organization ID and an API Credential (Client ID/Secret), entered on the Billing Setup tab — only needed for credit billing.
+* Required external systems or APIs: Cribl.Cloud management-plane Billing API (`gateway.cribl.cloud` / `gateway.cribl-staging.cloud`), only if using the Setup tab.
+* Required configuration values: Cribl.Cloud Organization ID and an API Credential (Client ID/Secret), entered on the Setup tab — only needed for credit billing.
 * Known limits: credit billing requires a Cribl.Cloud organization with billing enabled (organizations on the free tier report zero credit usage).
 
 ## Installation
 
-**Latest version: 1.0.14**
-Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.14/Chargeback_Hub-1.0.14.tgz
+**Latest version: 1.0.15**
+Install link: https://github.com/bitterpeace89/Chargeback-Hub/releases/download/v1.0.15/Chargeback_Hub-1.0.15.tgz
 Git repository: `git+https://github.com/bitterpeace89/Chargeback-Hub.git`
 
 ### Install from Git (recommended — upgrades don't need a new link)
 1. In Cribl, go to Apps and choose the import from Git option.
-2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.14`.
+2. Enter the repository `git+https://github.com/bitterpeace89/Chargeback-Hub.git`. Leave the version/ref empty to use the default branch (`main`), or enter a release tag such as `v1.0.15`.
 3. Review the app details and complete installation.
 4. Have an admin share the app with the users who need it. The app only gets its API access (see `config/policies.yml`) for users it has been shared with.
 
@@ -64,25 +64,25 @@ An app installed from Git remembers its repository: use the app's upgrade action
 |---|---|---|---|---|
 | Cost centers | No | Created on the Cost Centers tab; everything else is optional until cost centers exist. | "Engineering" | shared |
 | Cribl.Cloud Organization ID | Only for credit billing | From Cribl.Cloud Organization settings; one per environment (production/staging). | `happy-otter-x1y2z3` | shared |
-| Billing API Credential | Only for credit billing | Client ID/Secret for a Cribl.Cloud API Credential with the Billing Reader role, entered on Billing Setup. Stored encrypted; never shown again. | — | shared |
+| Billing API Credential | Only for credit billing | Client ID/Secret for a Cribl.Cloud API Credential with the Billing Reader role, entered on Setup. Stored encrypted; never shown again. | — | shared |
 | Price per credit | Only for credit billing | Your contract's effective rate; defaults to 1 (list price). | `0.85` | shared |
 | Workspace rules | Only for credit billing | Percent splits assigning each Workspace's credits to cost centers. | `main → Engineering 100%` | shared |
 
-Settings are shared app-wide (stored in this app's KV store), not per-user. If credit billing fields are left blank, the Billing Setup and Credit Report tabs show demo data instead of failing.
+Settings are shared app-wide (stored in this app's KV store), not per-user. If credit billing fields are left blank, the Setup and Credit Report tabs show demo data instead of failing.
 
 ## How To Use
 
 ### Typical Workflow
 1. Open the app from the Apps page.
 2. Create cost centers on the Cost Centers tab and assign Worker Groups, Edge Fleets, Sources, Teams, or Users.
-3. (Optional) On the Billing Setup tab, connect a Cribl.Cloud Billing API credential and assign Workspaces to cost centers.
+3. (Optional) On the Setup tab, connect a Cribl.Cloud Billing API credential and assign Workspaces to cost centers.
 4. Review aggregated usage on the Summary tab and credit allocation on the Credit Report tab.
 5. Export CSV/PDF statements as needed.
 
 ### First-Run Checklist
 * Create at least one cost center.
 * Assign Worker Groups/Edge Fleets/Sources to it.
-* If billing credits are needed, enter an Organization ID and API Credential on Billing Setup, then add Workspace rules.
+* If billing credits are needed, enter an Organization ID and API Credential on Setup, then add Workspace rules.
 
 ## Permissions
 
@@ -106,7 +106,7 @@ The app uses only the Cribl product API paths declared in `config/policies.yml` 
 ## External API Access
 
 ### Default Configuration
-* `default/proxies.yml` — declares `login.cribl.cloud`/`gateway.cribl.cloud` (and the staging equivalents), used only by the `billing-token` backend endpoint and the Billing Setup/Credit Report tabs.
+* `default/proxies.yml` — declares `login.cribl.cloud`/`gateway.cribl.cloud` (and the staging equivalents), used only by the `billing-token` backend endpoint and the Setup/Credit Report tabs.
 * `default/policies.yml` — the Cribl product API paths above.
 
 ### External Endpoints
@@ -117,7 +117,7 @@ If you never configure a Billing API credential, the app makes no external calls
 
 ## Data And Storage
 
-* Usage history: Cribl's metrics store keeps only a short window (about a week in the environments checked), so a scheduled backend endpoint (`history-snapshot`, every 6 hours, or **Capture history now** under Troubleshooting) saves daily in/out bytes and events per Worker Group and Edge Fleet into KV keys `history/YYYY-MM`. Nothing else is saved (no sources, hostnames or users), and anything older than 1 year is deleted. Time ranges longer than the live store add the saved days, and the app shows a notice saying how far back data actually goes. History starts when the app is installed or upgraded to this version, and only covers what the metrics store still holds at that point.
+* Usage history: Cribl's metrics store keeps only a short window (about a week in the environments checked), so a scheduled backend endpoint (`history-snapshot`, every 6 hours, or **Capture history now** under Setup > Troubleshooting) saves daily in/out bytes and events per Worker Group and Edge Fleet into KV keys `history/YYYY-MM`. Nothing else is saved (no sources, hostnames or users), and anything older than 1 year is deleted. Time ranges longer than the live store add the saved days, and the app shows a notice saying how far back data actually goes. History starts when the app is installed or upgraded to this version, and only covers what the metrics store still holds at that point.
 * Cost centers: KV keys under `cost-centers/<id>`, shared app-wide.
 * Billing settings (data source, Organization IDs, credit rate, Workspace rules): KV key `billing/config`, shared app-wide.
 * Billing API credential and bearer token: encrypted KV keys (`billingClientBasic[Staging]`, `billingToken[Staging]`), write-only from the browser — only the backend `billing-token` endpoint (refreshed every 12 hours, and on demand) and the platform proxy can read them.
@@ -145,9 +145,9 @@ Possible causes:
 
 ### The App Cannot Connect To The Billing API
 Check:
-* The Organization ID and environment (production/staging) on Billing Setup
+* The Organization ID and environment (production/staging) on Setup
 * The API Credential has the Billing Reader role
-* Use "Test connection" on the Billing Setup tab for a specific error
+* Use "Test connection" on the Setup tab for a specific error
 
 ### The App Works Locally But Not In Cribl
 Check:
@@ -179,7 +179,7 @@ src/
     billing/             Cribl.Cloud Billing API client, auth/token flow, demo data
     chargeback/          Cost-center allocation engine, settings, CSV export
     env.ts, kv.ts, usage.ts, format.ts
-  components/            Dashboard tabs (Summary, Cost Centers, Billing Setup, Credit Report, ...)
+  components/            Dashboard tabs (Summary, Cost Centers, Setup, Credit Report, ...)
 shared/
   cloudEnv.ts             Cribl.Cloud environment (production/staging) constants, shared by frontend and backend
 backend/
