@@ -18,8 +18,11 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export type DayTotals = [number, number, number, number];
 
 export interface DayRecord {
-  /** True once the day had ended when it was captured, so the record is final. */
+  /** True once the day was complete when it was captured, so the record is final. */
   done: boolean;
+  /** Where the totals came from. Records without this (saved by versions before 1.0.24) are not trusted: they were
+   *  pulled from a live store that keeps only about a day of full data, so older days came out empty or low. */
+  src?: 'lake' | 'live';
   /** Totals by group id; groups with no traffic are omitted. */
   g: Record<string, DayTotals>;
 }
@@ -30,10 +33,16 @@ export interface MonthDoc {
 
 export interface HistoryMeta {
   lastRun: number;
-  /** Oldest sample the live metrics store held at the last run. */
-  liveStart?: number;
-  /** Days captured by the last run. */
+  /** Days written by the last run. */
   captured?: number;
+  /** First UTC day Cribl Lake has data for (Lake keeps about a month). */
+  lakeFirstDay?: string;
+  /** Days in the last 45 still waiting to be filled from Lake. */
+  remaining?: number;
+  /** Why Lake could not be used on the last run, if so. */
+  lakeError?: string;
+  /** Lake vs live comparison over the last overlapping window. */
+  selfCheck?: { at: number; ok: boolean; worst?: { group: string; ratio: number }; note?: string };
   error?: string;
 }
 
@@ -65,30 +74,48 @@ export function monthKeysBetween(from: number, to: number): string[] {
 export interface HistorySums {
   /** Group id -> summed totals for the whole days counted. */
   totals: Map<string, DayTotals>;
-  daysCounted: number;
+  /** UTC days (YYYY-MM-DD) that were counted. */
+  days: Set<string>;
+  /** End of the most recent counted day (epoch ms), if any. */
+  lastEnd?: number;
+}
+
+/** A saved day can be trusted when it was final at capture time and came from a source known to be complete. */
+export function isTrusted(rec: DayRecord | undefined): rec is DayRecord {
+  return !!rec && rec.done && (rec.src === 'lake' || rec.src === 'live');
 }
 
 /**
- * Sum saved days that lie entirely inside [from, min(to, before)]. `before` is where the live metrics
- * store starts: days from there on are already in the live query, so counting them again would double up.
- * Only whole UTC days count, so a range edge that falls mid-day loses at most that partial day.
+ * Sum trusted, final saved days that lie entirely inside [from, to]. Only whole UTC days count, so a range edge that
+ * falls mid-day loses at most that partial day.
  */
-export function sumHistory(months: Array<MonthDoc | undefined>, from: number, to: number, before: number): HistorySums {
+export function sumHistory(months: Array<MonthDoc | undefined>, from: number, to: number): HistorySums {
   const totals = new Map<string, DayTotals>();
-  let daysCounted = 0;
-  const limit = Math.min(to, before);
+  const days = new Set<string>();
+  let lastEnd: number | undefined;
   for (const doc of months) {
     for (const [day, rec] of Object.entries(doc?.days ?? {})) {
       const start = dayStartMs(day);
-      if (!Number.isFinite(start) || start < from || start + DAY_MS > limit) continue;
-      daysCounted++;
+      if (!isTrusted(rec) || !Number.isFinite(start) || start < from || start + DAY_MS > to) continue;
+      days.add(day);
+      lastEnd = Math.max(lastEnd ?? 0, start + DAY_MS);
       for (const [group, t] of Object.entries(rec.g)) {
         const sum = totals.get(group) ?? [0, 0, 0, 0];
         totals.set(group, [sum[0] + t[0], sum[1] + t[1], sum[2] + t[2], sum[3] + t[3]]);
       }
     }
   }
-  return { totals, daysCounted };
+  return { totals, days, lastEnd };
+}
+
+/** Whole UTC days inside [from, to) that are not in `have`, as YYYY-MM-DD. */
+export function missingDays(from: number, to: number, have: Set<string>): string[] {
+  const out: string[] = [];
+  for (let t = dayStartMs(dayKey(from)); t < to; t += DAY_MS) {
+    if (t < from) continue; // partial first day
+    if (!have.has(dayKey(t))) out.push(dayKey(t));
+  }
+  return out;
 }
 
 /** Oldest saved day (`YYYY-MM-DD`), if any. */
@@ -102,16 +129,34 @@ export function earliestSavedDay(months: Array<MonthDoc | undefined>): string | 
   return min;
 }
 
-/** Days still to capture, most useful first: today (always refreshed), then missing/unfinished days, oldest first. */
-export function daysToCapture(now: number, liveStart: number | undefined, existing: Map<string, DayRecord>, max: number): string[] {
+/**
+ * Days that still need filling from Lake, oldest first: every day from the first day Lake has (or `lookbackDays` ago)
+ * through today that has no trusted final record from Lake. Today always counts.
+ */
+export function lakeDaysNeeded(now: number, existing: Map<string, DayRecord>, lakeFirstDay: string | undefined, lookbackDays = 45): string[] {
   const today = dayKey(now);
-  const floor = Math.max(now - HISTORY_RETENTION_DAYS * DAY_MS, liveStart ?? now - 7 * DAY_MS);
-  const missing: string[] = [];
-  for (let t = dayStartMs(dayKey(floor)); t < dayStartMs(today); t += DAY_MS) {
+  const floor = lakeFirstDay && lakeFirstDay > dayKey(now - lookbackDays * DAY_MS) ? lakeFirstDay : dayKey(now - lookbackDays * DAY_MS);
+  const needed: string[] = [];
+  for (let t = dayStartMs(floor); t <= dayStartMs(today); t += DAY_MS) {
     const day = dayKey(t);
-    if (!existing.get(day)?.done) missing.push(day);
+    const rec = existing.get(day);
+    if (day === today || !(rec?.src === 'lake' && rec.done)) needed.push(day);
   }
-  return [today, ...missing].slice(0, max);
+  return needed;
+}
+
+/** One contiguous run of at most `max` days starting at the oldest needed day, and how many needed days are left after it. */
+export function lakeWindow(needed: string[], max: number): { from: string; to: string; remaining: number } | undefined {
+  if (needed.length === 0) return undefined;
+  const from = needed[0];
+  const lastAllowed = dayKey(dayStartMs(from) + (max - 1) * DAY_MS);
+  const inWindow = needed.filter((d) => d <= lastAllowed);
+  return { from, to: inWindow[inWindow.length - 1], remaining: needed.length - inWindow.length };
+}
+
+/** The days the live store can still supply on its own (today and yesterday), if Lake is unavailable and they aren't already final from Lake. */
+export function liveFallbackDays(now: number, existing: Map<string, DayRecord>): string[] {
+  return [dayKey(now), dayKey(now - DAY_MS)].filter((d) => !(existing.get(d)?.src === 'lake' && existing.get(d)?.done));
 }
 
 /** Drop days older than the retention window. Returns the same object when nothing was removed. */

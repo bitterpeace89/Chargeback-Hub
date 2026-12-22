@@ -15,10 +15,10 @@ endpoints:
 
   - name: history-snapshot
     script: backend/historySnapshot.js
-    description: "Saves daily Worker Group / Edge Fleet totals (up to one year) so
-      usage history outlives the metrics store's retention"
-    timeout: 60
-    memory: 128
+    description: "Saves daily Worker Group / Edge Fleet totals (up to one year),
+      filling older days from Cribl Lake's cribl_metrics"
+    timeout: 290
+    memory: 256
 
   - name: search-history-snapshot
     script: backend/searchHistorySnapshot.js

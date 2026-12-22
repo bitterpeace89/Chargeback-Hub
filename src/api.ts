@@ -5,7 +5,7 @@ import { errorMessage, setIssue } from './lib/diagnostics';
 import { deploymentTotals, groupsWithIdenticalTotals, rowsForGroup, totalsForWorkerGroup, withoutChildInputs } from './lib/metricsRows';
 import { formatBytes, formatNumber } from './utils';
 import { finalDaysInRange, earliestSearchDay, searchMonthKeysBetween, SEARCH_META_KEY, type SearchHistoryMeta, type SearchMonthDoc } from '../shared/searchHistory';
-import { DAY_MS, dayKey, dayStartMs, earliestSavedDay, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
+import { DAY_MS, dayKey, dayStartMs, missingDays, monthKeysBetween, sumHistory, HISTORY_META_KEY, type HistoryMeta, type MonthDoc } from '../shared/history';
 import {
   isDemoMode, demoWorkerGroups, demoEdgeFleets, demoSources, demoTeams, demoUsers, demoSearchUsageGroups,
   demoSearchJobs, demoDatasets, demoDatasetUsage, demoGroupMetrics, demoSourceMetrics,
@@ -435,36 +435,6 @@ async function recoverGroupMetrics(groups: ConfigGroup[], startTime?: number, en
   }
 }
 
-let historyStartPromise: Promise<number | undefined> | undefined;
-
-/** Epoch ms of the oldest metrics sample in the store (undefined if it can't be determined). Cached for the session. */
-function metricsHistoryStart(): Promise<number | undefined> {
-  historyStartPromise ??= (async () => {
-    try {
-      const now = Date.now();
-      const result = await apiFetch<{ results?: Array<{ first?: number }> }>('/system/metrics/query', {
-        method: 'POST',
-        body: JSON.stringify({ aggs: { aggregations: ['min(_time).as(first)'], cumulative: true }, earliest: now - 400 * 24 * 60 * 60 * 1000, latest: now }),
-      });
-      const first = result?.results?.[0]?.first;
-      if (typeof first !== 'number' || !Number.isFinite(first) || first <= 0) return undefined;
-      return first < 1e12 ? first * 1000 : first;
-    } catch {
-      return undefined;
-    }
-  })();
-  return historyStartPromise;
-}
-
-/** Warn when the selected range starts before the metrics store's history, since longer ranges then show identical totals. */
-async function noteMetricsHistory(key: string, startTime: number | undefined, tabs: string[]): Promise<void> {
-  const first = startTime ? await metricsHistoryStart() : undefined;
-  const day = 24 * 60 * 60 * 1000;
-  setIssue(key, first && startTime && first > startTime + day
-    ? `Metrics in this environment only go back to ${new Date(first).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}. Ranges that start earlier show the same data as a range starting then.`
-    : null, tabs);
-}
-
 const shortDate = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 const historyCache = new Map<string, { at: number; doc: unknown }>();
@@ -518,44 +488,63 @@ export async function fetchHistoryStatus(): Promise<HistoryStatus> {
 export async function captureHistoryNow(): Promise<string> {
   const call = async (name: string) => {
     const res = await fetch(`${API_URL()}/endpoints/${name}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' });
-    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; captured?: string[]; groups?: number; jobs?: number; days?: number; truncated?: boolean; error?: string };
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; remaining?: number; lakeError?: string | null; captured?: string[]; groups?: number; jobs?: number; days?: number; truncated?: boolean; error?: string };
     if (!res.ok || !body.ok) throw new Error(`${name}: ${body.error ?? `HTTP ${res.status}`}`);
     return body;
   };
-  const usage = await call('history-snapshot');
+  let usage = await call('history-snapshot');
+  let captured = usage.captured?.length ?? 0;
+  for (let i = 0; i < 3 && (usage.remaining ?? 0) > 0; i += 1) {
+    usage = await call('history-snapshot');
+    captured += usage.captured?.length ?? 0;
+  }
   const search = await call('search-history-snapshot');
   historyCache.clear();
-  return `Captured ${usage.captured?.length ?? 0} day(s) of usage for ${usage.groups ?? 0} group(s), and ${search.days ?? 0} day(s) of Search usage from ${search.jobs ?? 0} job(s)${search.truncated ? ' (job list was cut short)' : ''}.`;
+  return `Captured ${captured} day(s) of usage for ${usage.groups ?? 0} group(s)${usage.lakeError ? ` (Lake unavailable: ${usage.lakeError})` : ''}${(usage.remaining ?? 0) > 0 ? `, ${usage.remaining} more day(s) will fill in on the next runs` : ''}, and ${search.days ?? 0} day(s) of Search usage from ${search.jobs ?? 0} job(s)${search.truncated ? ' (job list was cut short)' : ''}.`;
 }
 
-/**
- * Add the app's saved daily totals for the part of the range the live metrics store no longer holds, and
- * report how far back data of any kind goes. Saved days are whole UTC days that end before the live store starts.
- */
-async function addSavedHistory(metrics: GroupMetrics[], startTime: number | undefined, endTime: number | undefined, scope: string[], noticeKey: string): Promise<GroupMetrics[]> {
+/** The live metrics store keeps full data for only about a day. */
+const LIVE_WINDOW_MS = 20 * 60 * 60 * 1000;
+
+interface SavedPlan {
+  /** Where the live query should start (saved final days cover everything before it). */
+  liveStart: number | undefined;
+  totals: Map<string, [number, number, number, number]>;
+}
+
+/** Reads saved final days for the range and says which part still needs the live store. Sets a notice for any gap. */
+async function planSavedHistory(startTime: number | undefined, endTime: number | undefined, scope: string[], noticeKey: string): Promise<SavedPlan> {
   const now = endTime || Date.now();
   const start = startTime || (now - DAY_MS);
-  const live = await metricsHistoryStart();
-  if (!live || start >= live - DAY_MS) {
+  if (start >= now - LIVE_WINDOW_MS) {
     setIssue(noticeKey, null, scope);
-    return metrics;
+    return { liveStart: startTime, totals: new Map() };
   }
-  const months = await readHistoryMonths(start, live);
-  const saved = earliestSavedDay(months);
-  const savedStart = saved ? dayStartMs(saved) : undefined;
-  const { totals } = sumHistory(months, start, now, live);
-  const merged = metrics.map(m => {
+  const [months, meta] = await Promise.all([readHistoryMonths(start, now), fetchHistoryMeta()]);
+  const { totals, days, lastEnd } = sumHistory(months, start, now);
+  const liveStart = Math.max(start, lastEnd ?? start);
+  const liveFloor = Math.max(start, now - LIVE_WINDOW_MS);
+  // Days between the start and what the live store still holds that nobody saved.
+  const gap = missingDays(start, Math.min(liveStart > start ? liveStart : liveFloor, liveFloor), days);
+  const range = (d: string[]) => (d.length === 1 ? d[0] : `${d[0]} to ${d[d.length - 1]}`);
+  let message: string | null = null;
+  if (gap.length > 0) {
+    const lakeNote = meta?.lakeError
+      ? ` The last attempt to read Cribl Lake failed: ${meta.lakeError}.`
+      : meta?.lakeFirstDay ? ` Cribl Lake's metrics start on ${meta.lakeFirstDay}.` : ' Chargeback Hub has not saved history yet (it runs every 6 hours, or use Capture history now under Setup > Troubleshooting).';
+    message = `No usage data is available for ${gap.length} day(s) in this range (${range(gap)}), so totals cover less than the selected range. `
+      + `Cribl's live metrics keep about a day; older days come from Chargeback Hub's saved history (read from Cribl Lake's cribl_metrics, up to 1 year).${lakeNote}`;
+  }
+  setIssue(noticeKey, message, scope);
+  return { liveStart, totals };
+}
+
+function mergeSaved(metrics: GroupMetrics[], totals: SavedPlan['totals']): GroupMetrics[] {
+  if (totals.size === 0) return metrics;
+  return metrics.map(m => {
     const t = totals.get(m.group) ?? [...totals.entries()].find(([id]) => id.toLowerCase() === m.group.toLowerCase())?.[1];
     return t ? { ...m, inBytes: m.inBytes + t[0], outBytes: m.outBytes + t[1], inEvents: m.inEvents + t[2], outEvents: m.outEvents + t[3] } : m;
   });
-  const earliest = Math.min(live, savedStart ?? live);
-  setIssue(noticeKey, earliest > start + DAY_MS
-    ? `No data is available before ${shortDate(earliest)}, so totals cover ${shortDate(earliest)} onward even though the range starts ${shortDate(start)}. `
-      + `The live metrics store goes back to ${shortDate(live)}; ${savedStart
-        ? `Chargeback Hub's saved daily history (kept up to 1 year) goes back to ${shortDate(savedStart)}.`
-        : "Chargeback Hub has not saved any history yet. It saves daily totals on a schedule (or use Capture history now under Setup > Troubleshooting), so longer ranges fill in over time."}`
-    : null, scope);
-  return merged;
 }
 
 /**
@@ -716,120 +705,6 @@ export async function collectMetricsDiagnostics(workerGroups: ConfigGroup[], edg
   }, null, 2);
 }
 
-/** Safe preview of a search result event: field names plus long values cut to `maxLen` characters. */
-function previewEvent(event: Record<string, unknown>, maxLen: number): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(event).slice(0, 25).map(([k, v]) => [k, typeof v === 'string' && v.length > maxLen ? `${v.slice(0, maxLen)}…` : v]));
-}
-
-/**
- * Runs one small read-only Cribl Search job and returns its status plus a few events. Waits up to `waitMs` for it to
- * finish; if it doesn't, the result is flagged INCOMPLETE so partial numbers can't be mistaken for final ones.
- */
-async function runSearchProbe(label: string, query: string, earliest: string, opts: { maxLen?: number; waitMs?: number; maxEvents?: number } = {}) {
-  const { maxLen = 80, waitMs = 150_000, maxEvents = 5 } = opts;
-  try {
-    const created = await apiFetch<{ items?: Array<{ id?: string }> }>(`/m/${SEARCH_GROUP_ID}/search/jobs`, {
-      method: 'POST',
-      body: JSON.stringify({ query, earliest, latest: 'now', isPrivate: true }),
-    });
-    const id = created?.items?.[0]?.id;
-    if (!id) return { label, query, earliest, complete: false, error: 'no job id returned' };
-    const deadline = Date.now() + waitMs;
-    for (;;) {
-      const res = await fetch(`${API_URL()}/m/${SEARCH_GROUP_ID}/search/jobs/${encodeURIComponent(id)}/results?limit=${maxEvents}&offset=0`);
-      if (!res.ok) return { label, query, earliest, complete: false, error: `results HTTP ${res.status}: ${(await res.text()).slice(0, 200)}` };
-      const lines = (await res.text()).split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as Record<string, unknown>);
-      const header = lines[0] as { isFinished?: boolean; totalEventCount?: number; job?: { status?: string } } | undefined;
-      const finished = !!header?.isFinished;
-      if (finished || Date.now() > deadline) {
-        return {
-          ...(finished ? {} : { INCOMPLETE: `Did not finish within ${Math.round(waitMs / 1000)} seconds (status: ${header?.job?.status ?? 'unknown'}). Any numbers below are partial. Run the check again.` }),
-          label, query, earliest, complete: finished, status: header?.job?.status, totalEventCount: header?.totalEventCount,
-          events: lines.slice(1, maxEvents + 1).map(e => previewEvent(e, maxLen)),
-        };
-      }
-      await new Promise(resolve => setTimeout(resolve, 3000));
-    }
-  } catch (err) {
-    return { label, query, earliest, complete: false, error: errorMessage(err) };
-  }
-}
-
-type LakeRow = { metric?: string; worker_group?: string | null; input?: string | null; output?: string | null; s?: number };
-
-/**
- * Checks whether the Lake dataset `cribl_metrics` matches the live metrics store, group by group, for yesterday (UTC):
- * Lake's per-group, per-input / per-output sums are reduced with the same rules the app uses on live data
- * (labeled rows only, child inputs dropped) and compared with the live numbers. A match means Lake can backfill older days.
- * `onProgress` receives the report as soon as the Lake query finishes.
- */
-export async function collectSearchHistoryProbe(onProgress?: (report: string) => void): Promise<string> {
-  const dayStart = dayStartMs(dayKey(Date.now() - DAY_MS));
-  const day = dayKey(dayStart);
-  const results: Array<Record<string, unknown>> = [];
-  let comparison: Record<string, unknown> | undefined;
-  const report = () => JSON.stringify({
-    note: `Compares Lake (cribl_metrics) with the live metrics store for ${day} (UTC). If the query shows INCOMPLETE, its numbers are partial: run the check again.`,
-    finished: `${results.filter(r => r.complete === true).length} of 1 queries finished`,
-    ...(comparison ? { comparison } : {}),
-    results: results.map(r => ({ ...r, events: Array.isArray(r.events) ? [`${r.events.length} rows (first 12 shown)`, ...r.events.slice(0, 12)] : r.events })),
-  }, null, 2);
-
-  const lake = await runSearchProbe(
-    `cribl_metrics: ${day} sums by metric, group, input, output`,
-    `dataset="cribl_metrics" | where (metric=="total.in_bytes" or metric=="total.out_bytes" or metric=="total.in_events" or metric=="total.out_events") and _time>=${dayStart / 1000} and _time<${(dayStart + DAY_MS) / 1000} | summarize s=sum(value) by metric, worker_group, input, output`,
-    '-3d', { maxEvents: 3000, waitMs: 240_000 });
-  results.push(lake);
-  onProgress?.(report());
-
-  const lakeRows = (lake as { events?: LakeRow[] }).events;
-  if (lake.complete && lakeRows) {
-    try {
-      const [liveIn, liveOut] = await Promise.all([
-        queryMetricRows(dayStart, dayStart + DAY_MS, ['__worker_group', 'input']),
-        queryMetricRows(dayStart, dayStart + DAY_MS, ['__worker_group', 'output']),
-      ]);
-      const FIELD: Record<string, string> = { 'total.in_bytes': 'total.in_bytes', 'total.in_events': 'total.in_events', 'total.out_bytes': 'total.out_bytes', 'total.out_events': 'total.out_events' };
-      const lakeIn = new Map<string, Record<string, unknown>>();
-      const lakeOut = new Map<string, Record<string, unknown>>();
-      for (const r of lakeRows) {
-        if (!r.worker_group || !r.metric || !FIELD[r.metric] || typeof r.s !== 'number') continue;
-        const isIn = r.metric.startsWith('total.in_');
-        const label = isIn ? r.input : r.output;
-        if (typeof label !== 'string') continue;
-        const map = isIn ? lakeIn : lakeOut;
-        const key = `${r.worker_group}|${label}`;
-        const row = map.get(key) ?? { __worker_group: r.worker_group, [isIn ? 'input' : 'output']: label };
-        row[FIELD[r.metric]] = r.s;
-        map.set(key, row);
-      }
-      const groupNames = new Map<string, string>();
-      for (const r of [...liveIn, ...liveOut, ...lakeIn.values(), ...lakeOut.values()]) {
-        const g = (r as { __worker_group?: string }).__worker_group;
-        if (g) groupNames.set(g.toLowerCase(), g);
-      }
-      const ratio = (lakeValue: number, liveValue: number) => (liveValue > 0 ? Math.round((lakeValue / liveValue) * 10000) / 10000 : lakeValue === 0 ? 1 : null);
-      const perGroup = [...groupNames.values()].map(g => {
-        const live = totalsForWorkerGroup(g, liveIn, liveOut);
-        const lakeT = totalsForWorkerGroup(g, [...lakeIn.values()], [...lakeOut.values()]);
-        const ratios = { inBytes: ratio(lakeT.inBytes, live.inBytes), outBytes: ratio(lakeT.outBytes, live.outBytes), inEvents: ratio(lakeT.inEvents, live.inEvents), outEvents: ratio(lakeT.outEvents, live.outEvents) };
-        const ok = Object.values(ratios).every(v => v !== null && Math.abs(v - 1) <= 0.01);
-        return { group: g, matchWithin1Percent: ok, live, lake: lakeT, ratioLakeToLive: ratios };
-      });
-      const bad = perGroup.filter(g => !g.matchWithin1Percent).map(g => g.group);
-      comparison = {
-        day,
-        verdict: perGroup.length === 0 ? 'no rows to compare' : bad.length === 0 ? 'Lake matches live metrics for every group (within 1%)' : `Lake differs from live metrics for: ${bad.join(', ')}`,
-        perGroup,
-      };
-    } catch (err) {
-      comparison = { day, error: errorMessage(err) };
-    }
-  }
-  onProgress?.(report());
-  return report();
-}
-
 export async function fetchGroupMetrics(groupId: string, startTime?: number, endTime?: number): Promise<GroupMetrics> {
   if (isDemoMode()) return demoGroupMetrics(groupId, startTime, endTime);
   const now = endTime || Date.now();
@@ -864,9 +739,10 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   const note = (message: string | null) => setIssue(issueKey, message, scope);
   if (groups.length > 0 && !isDemoMode()) {
     try {
-      let byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
+      const plan = await planSavedHistory(startTime, endTime, scope, `metrics-history:${scope.join()}`);
+      let byGroup = await fetchMetricsByWorkerGroup(groups, plan.liveStart, endTime);
       if (byGroup) {
-        byGroup = await addSavedHistory(byGroup, startTime, endTime, scope, `metrics-history:${scope.join()}`);
+        byGroup = mergeSaved(byGroup, plan.totals);
         const identical = groupsWithIdenticalTotals(byGroup);
         note(identical.length > 0
           ? `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. These numbers may be inaccurate.`
@@ -972,7 +848,10 @@ export async function fetchAllSourceMetrics(groups: ConfigGroup[], startTime?: n
     try {
       const byGroup = await fetchSourceMetricsByWorkerGroup(streamGroups, startTime, endTime);
       if (byGroup) {
-        await noteMetricsHistory('metrics-history:sources', startTime, ['sources']);
+        const span = (endTime || Date.now()) - (startTime || 0);
+        setIssue('metrics-history:sources', startTime && span > LIVE_WINDOW_MS
+          ? "Per-source figures come from Cribl's live metrics, which keep only about the last day, so longer ranges show only that recent data. Saved history holds Worker Group and Edge Fleet totals, not per-source figures."
+          : null, ['sources']);
         setIssue('source-metrics', null);
         return byGroup;
       }
