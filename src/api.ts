@@ -116,7 +116,7 @@ async function fetchEdgeNodeCounts(): Promise<Record<string, number>> {
     setIssue('edge-nodes', null);
   } catch (err) {
     console.error('Failed to fetch edge node counts:', err);
-    setIssue('edge-nodes', `Edge node counts (GET /products/edge/workers) failed, so node counts show 0: ${errorMessage(err)}`);
+    setIssue('edge-nodes', `Edge node counts (GET /products/edge/workers) failed, so node counts show 0: ${errorMessage(err)}`, ['edge-fleets']);
   }
   return counts;
 }
@@ -245,11 +245,11 @@ export async function fetchSearchJobs(startTime?: number, endTime?: number, limi
     if (items.length > 0 && !items.some(hasMetrics)) items = await load(Math.min(limit, 200), false);
     setIssue('search-jobs', items.length > 0 && !items.some(hasMetrics)
       ? 'Search jobs were returned without CPU or bytes-scanned metrics, so search time falls back to each job\'s wall-clock duration.'
-      : null);
+      : null, ['search-usage']);
     return items;
   } catch (err) {
     console.error('Failed to fetch search jobs:', err);
-    setIssue('search-jobs', `Search jobs (GET /m/default_search/search/jobs) failed: ${errorMessage(err)}`);
+    setIssue('search-jobs', `Search jobs (GET /m/default_search/search/jobs) failed: ${errorMessage(err)}`, ['search-usage']);
     return [];
   }
 }
@@ -262,7 +262,7 @@ export async function fetchDatasets(): Promise<SearchDataset[]> {
     return result.items || [];
   } catch (err) {
     console.error('Failed to fetch datasets:', err);
-    setIssue('datasets', `Search datasets (GET /m/default_search/search/datasets) failed: ${errorMessage(err)}`);
+    setIssue('datasets', `Search datasets (GET /m/default_search/search/datasets) failed: ${errorMessage(err)}`, ['search-usage']);
     return [];
   }
 }
@@ -295,7 +295,7 @@ export async function fetchAllDatasetUsageStats(datasets: SearchDataset[], start
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failures.length > 0) {
     console.error(`Failed to fetch usage stats for ${failures.length}/${datasets.length} dataset(s):`, failures.map(f => f.reason));
-    setIssue('dataset-usage', `Dataset usage stats failed for ${failures.length} of ${datasets.length} dataset(s): ${errorMessage(failures[0].reason)}`);
+    setIssue('dataset-usage', `Dataset usage stats failed for ${failures.length} of ${datasets.length} dataset(s): ${errorMessage(failures[0].reason)}`, ['search-usage']);
   } else {
     setIssue('dataset-usage', null);
   }
@@ -493,22 +493,22 @@ export async function fetchGroupMetrics(groupId: string, startTime?: number, end
 
 export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: number, endTime?: number): Promise<GroupMetrics[]> {
   const issueKey = `group-metrics:${groups.map(g => g.id).sort().join(',')}`;
+  const scope = [...new Set(groups.map(g => (g.product === 'edge' ? 'edge-fleets' : 'worker-groups')))];
+  const note = (message: string | null) => setIssue(issueKey, message, scope);
   if (groups.length > 0 && !isDemoMode()) {
     try {
       const byGroup = await fetchMetricsByWorkerGroup(groups, startTime, endTime);
       if (byGroup) {
         const identical = groupsWithIdenticalTotals(byGroup);
-        setIssue(issueKey, identical.length > 0
+        note(identical.length > 0
           ? `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. These numbers may be inaccurate.`
           : null);
         for (const m of byGroup) {
           const g = groups.find(x => x.id === m.group);
           const silent = !m.inBytes && !m.outBytes && !m.inEvents && !m.outEvents;
           setIssue(`group-metrics:${m.group}`, silent
-            ? (g?.product === 'edge' && !g.nodeCount
-              ? `${m.group}: no traffic reported. This Edge Fleet shows 0 connected nodes and its metrics are not in this metrics store.`
-              : `${m.group}: no traffic reported in the selected range (no data, or this group's metrics are not in this metrics store).`)
-            : null);
+            ? `${m.group}: no traffic reported in the selected range (no data, or this group's metrics are not in this metrics store).`
+            : null, [g?.product === 'edge' ? 'edge-fleets' : 'worker-groups']);
         }
         return byGroup;
       }
@@ -522,7 +522,7 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failures.length > 0) {
     console.error(`Failed to fetch group metrics for ${failures.length}/${groups.length} group(s):`, failures.map(f => f.reason));
-    setIssue(issueKey, `Data/event metrics (POST /system/metrics/query) failed for ${failures.length} of ${groups.length} group(s): ${errorMessage(failures[0].reason)}`);
+    note(`Data/event metrics (POST /system/metrics/query) failed for ${failures.length} of ${groups.length} group(s): ${errorMessage(failures[0].reason)}`);
   }
   if (groups.length > 0 && failures.length === groups.length) {
     const reason = failures[0].reason;
@@ -532,7 +532,7 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
   if (failures.length === 0) {
     const identical = groupsWithIdenticalTotals(metrics);
     if (identical.length > 0) {
-      setIssue(issueKey, `These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. The metrics API may not be separating data by group, so these numbers may be inaccurate.`);
+      note(`These groups report exactly the same totals, which should not happen: [${identical.join(', ')}]. The metrics API may not be separating data by group, so these numbers may be inaccurate.`);
       return metrics;
     }
     const anyTraffic = metrics.some(m => m.inBytes || m.outBytes || m.inEvents || m.outEvents);
@@ -540,14 +540,14 @@ export async function fetchAllGroupMetrics(groups: ConfigGroup[], startTime?: nu
     if (groups.length > 0 && totalRows === 0) {
       const recovered = await recoverGroupMetrics(groups, startTime, endTime);
       if (recovered.metrics) {
-        setIssue(issueKey, null);
+        note(null);
         return recovered.metrics;
       }
-      setIssue(issueKey, `The per-group metrics query returned 0 rows for the ${groups.length} group(s) in the selected range. ${recovered.message}`);
+      note(`The per-group metrics query returned 0 rows for the ${groups.length} group(s) in the selected range. ${recovered.message}`);
       return metrics;
     }
     const columns = metrics.find(m => m.columns?.length)?.columns?.join(', ');
-    setIssue(issueKey, groups.length > 0 && !anyTraffic
+    note(groups.length > 0 && !anyTraffic
       ? `The metrics query succeeded but reported no events or bytes for any of the ${groups.length} group(s) in the selected time range (the API returned ${totalRows} row(s)${columns ? `; columns: ${columns}` : ''}). If traffic is expected, send this message to the app developer.`
       : null);
   }
@@ -617,7 +617,7 @@ export async function fetchAllSourceMetrics(groups: ConfigGroup[], startTime?: n
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failures.length > 0) {
     console.error(`Failed to fetch source metrics for ${failures.length}/${streamGroups.length} group(s):`, failures.map(f => f.reason));
-    setIssue('source-metrics', `Source metrics (POST /system/metrics/query) failed for ${failures.length} of ${streamGroups.length} group(s): ${errorMessage(failures[0].reason)}`);
+    setIssue('source-metrics', `Source metrics (POST /system/metrics/query) failed for ${failures.length} of ${streamGroups.length} group(s): ${errorMessage(failures[0].reason)}`, ['sources']);
   } else {
     setIssue('source-metrics', null);
   }

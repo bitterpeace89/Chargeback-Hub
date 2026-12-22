@@ -1,22 +1,28 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
-const issues = new Map<string, string>();
+interface Entry {
+  message: string;
+  tabs?: string[];
+}
+
+const issues = new Map<string, Entry>();
 const listeners = new Set<() => void>();
-let snapshot: string[] = [];
+let snapshot: Entry[] = [];
 
 function emit() {
-  snapshot = [...new Set(issues.values())];
+  snapshot = [...issues.values()];
   listeners.forEach((l) => l());
 }
 
-/** Record (or clear, with null) a data-loading problem under `key` so the dashboard can show it. */
-export function setIssue(key: string, message: string | null): void {
+/** Record (or clear, with null) a data-loading problem under `key`. `tabs` limits which tabs show it; the Summary always shows everything. */
+export function setIssue(key: string, message: string | null, tabs?: string[]): void {
   if (message === null) {
     if (issues.delete(key)) emit();
     return;
   }
-  if (issues.get(key) === message) return;
-  issues.set(key, message);
+  const existing = issues.get(key);
+  if (existing && existing.message === message && (existing.tabs ?? []).join() === (tabs ?? []).join()) return;
+  issues.set(key, { message, tabs });
   emit();
 }
 
@@ -31,8 +37,12 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function useIssues(): string[] {
-  return useSyncExternalStore(subscribe, () => snapshot);
+export function useIssues(tab?: string): string[] {
+  const entries = useSyncExternalStore(subscribe, () => snapshot);
+  return useMemo(
+    () => [...new Set(entries.filter((e) => !e.tabs || !tab || tab === 'summary' || e.tabs.includes(tab)).map((e) => e.message))],
+    [entries, tab],
+  );
 }
 
 export function errorMessage(err: unknown): string {

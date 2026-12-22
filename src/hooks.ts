@@ -10,26 +10,23 @@ interface UseAsyncResult<T> {
   refetch: () => void;
 }
 
-interface AsyncState<T> {
+interface Settled<T> {
+  key: string;
   data: T | null;
-  loading: boolean;
   error: Error | null;
 }
 
 /**
- * Generic async-fetch hook. When `enabled` is false, the fetch is skipped and
- * a disabled result is returned at render time (never via setState in the
- * effect), so toggling `enabled` off never triggers a synchronous setState
- * inside an effect.
+ * Generic async-fetch hook. A result only counts as settled for the exact inputs (deps + refetch count)
+ * that produced it, so `loading` is true again whenever inputs such as the time range change, while the
+ * previous data stays available. When `enabled` is false the fetch is skipped.
  */
 function useAsync<T>(asyncFn: () => Promise<T>, deps: unknown[] = [], enabled = true): UseAsyncResult<T> {
-  const [state, setState] = useState<AsyncState<T>>({ data: null, loading: true, error: null });
+  const [settled, setSettled] = useState<Settled<T> | null>(null);
   const [trigger, setTrigger] = useState(0);
+  const key = JSON.stringify([trigger, ...deps]);
 
-  const refetch = useCallback(() => {
-    setState(prev => ({ ...prev, loading: true, error: null }));
-    setTrigger(t => t + 1);
-  }, []);
+  const refetch = useCallback(() => setTrigger(t => t + 1), []);
 
   useEffect(() => {
     if (!enabled) return;
@@ -37,20 +34,21 @@ function useAsync<T>(asyncFn: () => Promise<T>, deps: unknown[] = [], enabled = 
 
     asyncFn()
       .then(result => {
-        if (!cancelled) setState({ data: result, loading: false, error: null });
+        if (!cancelled) setSettled({ key, data: result, error: null });
       })
       .catch(err => {
-        if (!cancelled) setState(prev => ({ ...prev, loading: false, error: err }));
+        if (!cancelled) setSettled(prev => ({ key, data: prev?.data ?? null, error: err }));
       });
 
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trigger, enabled, ...deps]);
+  }, [key, enabled]);
 
   if (!enabled) {
     return { data: null, loading: false, error: null, refetch };
   }
-  return { ...state, refetch };
+  const current = settled?.key === key;
+  return { data: settled?.data ?? null, loading: !current, error: current ? settled.error : null, refetch };
 }
 
 export function useWorkerGroups(): UseAsyncResult<ConfigGroup[]> {

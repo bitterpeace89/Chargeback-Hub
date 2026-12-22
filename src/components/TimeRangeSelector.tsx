@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ToggleButtonGroup, type Key } from '@capra/core';
+import { Text, ToggleButtonGroup, type Key } from '@capra/core';
 
 export type TimeRange = '1d' | '7d' | '14d' | '1m' | '3m' | '6m' | '1y';
 
@@ -34,16 +34,23 @@ export function TimeRangeSelector({ value, onChange }: TimeRangeSelectorProps) {
     }
   };
 
+  const end = new Date();
+  const start = new Date(end.getTime() - getTimeRangeDays(value) * 24 * 60 * 60 * 1000);
+  const formatDay = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
   return (
-    <ToggleButtonGroup
-      aria-label="Time range"
-      size="sm"
-      selectionMode="single"
-      disallowEmptySelection
-      selectedKeys={new Set([value])}
-      onSelectionChange={handleSelectionChange}
-      items={items}
-    />
+    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <Text variant="body-sm-normal" color="tertiary">{formatDay(start)} – {formatDay(end)}</Text>
+      <ToggleButtonGroup
+        aria-label="Time range"
+        size="sm"
+        selectionMode="single"
+        disallowEmptySelection
+        selectedKeys={new Set([value])}
+        onSelectionChange={handleSelectionChange}
+        items={items}
+      />
+    </div>
   );
 }
 

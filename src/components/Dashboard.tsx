@@ -63,9 +63,10 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
 
   const { startTime: searchStart, endTime: searchEnd } = useMemo(() => getTimeRangeMs(searchUsageTimeRange), [searchUsageTimeRange]);
   const searchJobs = useSearchJobs(searchStart, searchEnd);
+  const summaryJobs = useSearchJobs(summaryStart, summaryEnd);
   const datasetUsage = useDatasetUsage(datasets.data || [], searchStart, searchEnd);
 
-  const issues = useIssues();
+  const issues = useIssues(activeTab);
 
   const hasError = workerGroups.error || edgeFleets.error || searchUsageGroups.error || sources.error || sourceMetrics.error;
 
@@ -125,8 +126,8 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
             allGroups={allGroups.data || []}
             searchUsageGroups={searchUsageGroups.data || []}
             groupMetrics={summaryGroupMetrics.data || []}
-            searchJobs={searchJobs.data || []}
-            loading={allGroups.loading || costCenters.loading}
+            searchJobs={summaryJobs.data || []}
+            loading={allGroups.loading || costCenters.loading || summaryGroupMetrics.loading || summaryJobs.loading}
             timeRange={summaryTimeRange}
             onTimeRangeChange={setSummaryTimeRange}
           />
@@ -137,7 +138,7 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
             groups={workerGroups.data || []}
             costCenters={costCenters.data || []}
             groupMetrics={workerGroupMetrics.data || []}
-            loading={workerGroups.loading}
+            loading={workerGroups.loading || workerGroupMetrics.loading}
             title="Worker Groups"
             emptyMessage="No worker groups found. Create worker groups in the Cribl Stream console."
             timeRange={workerGroupsTimeRange}
@@ -162,7 +163,7 @@ export function Dashboard({ demoMode, onDemoModeChange }: DashboardProps) {
             groups={edgeFleets.data || []}
             costCenters={costCenters.data || []}
             groupMetrics={edgeFleetMetrics.data || []}
-            loading={edgeFleets.loading}
+            loading={edgeFleets.loading || edgeFleetMetrics.loading}
             title="Edge Fleets"
             emptyMessage="No edge fleets found. Create edge fleets in the Cribl Edge console."
             workerLabel="Nodes"
